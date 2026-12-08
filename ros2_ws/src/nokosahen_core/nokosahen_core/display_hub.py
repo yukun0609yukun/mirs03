@@ -11,6 +11,11 @@ docs/ipad_display.md。ラズパイ版(kiosk_admin.py + receiver.py + switch_kio
   ocrtest   OCRテスト(模擬POS。カメラで撮影して数字認識を試す。本番のタブレットOCRとは別)
   face      顔(ロボットの顔のアニメーションを画面いっぱいに出す。2026-11-08追加。回答の保留・保存・再起動後の保持は他のモードと同じ。
             アンケートではないので survey_monitor のロボット停止は働かない)
+  talk      iPad対話(2台目の talk_server の /start を、画面いっぱいの iframe で出す。2026-12-01追加。URLは talk_public_url(なければ
+            talk_server_url)。未設定のときは選べない。/display のページは生きたままモードを読み続けるので、別のモードに戻せば自動で戻る)
+
+端末ごとの表示(2026-12-01): iPadが送る端末ID(?dev=)ごとに、「全体に合わせる」(既定)か、その端末だけのモードを指定できる(display_devices.py)。
+  全体のモード(self.mode)は、従来どおりロボット側・スケジュール・自動切替が見る唯一のモード。端末ごとの指定は、その端末に返す表示だけを変える。
 
 切り替えの入口(どれも同じ DisplayHub.request_mode に入る)
   - ROS: /nokosahen/display_mode (std_msgs/String、"survey" か {"mode":"survey"})        -> source="ros"(回答中は保留)
@@ -36,12 +41,14 @@ import time
 import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .display_devices import DisplayDevices, valid_device_id
 from .display_survey import SURVEY_DEF, SurveyStore, validate_condition, validate_response
 from .moving_notice import TITLE as MOVING_TITLE
 from .survey_admin_proxy import validate_ocr_mock_request
 
-MODES = ("customer", "survey", "inventory", "ocrtest", "face")
-MODE_LABELS = {"customer": "お客さん向け", "survey": "アンケート", "inventory": "残数入力", "ocrtest": "OCRテスト(模擬POS)", "face": "顔"}
+MODES = ("customer", "survey", "inventory", "ocrtest", "face", "talk")
+MODE_LABELS = {"customer": "お客さん向け", "survey": "アンケート", "inventory": "残数入力", "ocrtest": "OCRテスト(模擬POS)", "face": "顔", "talk": "iPad対話"}
+TALK_NOT_SET_MESSAGE = "iPad対話のURLが未設定です(talk_public_url または talk_server_url を設定してください)"
 DEFAULT_MODE = "customer"
 DEFAULT_MODE_FILE = "~/.nokosahen_display_mode"
 # 【2026-11-08】顔⇄アンケートの自動切替(普段は顔、人が来たときだけアンケート)。ON/OFFは再起動後も保つ(既定はOFF)
@@ -90,10 +97,10 @@ def normalize_mode(value: Any) -> Optional[str]:
 def validate_mode_request(data: Any) -> Tuple[Optional[str], str]:
     """POST /api/survey/mode のボディ。許すのは {"mode": 4つのどれか} だけ(survey_admin_proxy と同じ形)。"""
     if not isinstance(data, dict) or set(data) != {"mode"}:
-        return None, 'リクエストは {"mode": "customer" / "survey" / "inventory" / "ocrtest" / "face"} だけにしてください'
+        return None, 'リクエストは {"mode": "customer" / "survey" / "inventory" / "ocrtest" / "face" / "talk"} だけにしてください'
     mode = data["mode"]
     if not isinstance(mode, str) or mode not in MODES:
-        return None, "modeは customer / survey / inventory / ocrtest / face のどれかを指定してください"
+        return None, "modeは customer / survey / inventory / ocrtest / face / talk のどれかを指定してください"
     return mode, ""
 
 
@@ -443,8 +450,14 @@ class DisplayHub:
         abandon_s: float = SESSION_ABANDON_S,
         max_answer_s: float = SESSION_MAX_ANSWER_S,
         auto_file: Optional[str] = None,
+        talk_url_provider: Optional[Callable[[], str]] = None,
+        devices_file: Optional[str] = None,
+        max_devices: Optional[int] = None,
     ) -> None:
         self._lock = threading.RLock()
+        self._talk_url_provider = talk_url_provider     # iPad対話の表示URL(http/httpsだけ。空=未設定)
+        self.devices = DisplayDevices(devices_file, MODES, clock=clock, wall=wall, logger=logger,
+                                      **({"max_devices": max_devices} if max_devices else {}))
         self._auto_path = os.path.expanduser(auto_file) if auto_file else None
         self.auto_face = self._load_auto()
         self._present_since: Optional[float] = None
@@ -471,6 +484,35 @@ class DisplayHub:
         self._menu_lock = threading.Lock()                 # メニュー編集を1つずつにする(全置き換えなので、並行すると片方が消える)
         self._menu_sent: Optional[Tuple[List[Tuple[str, int]], float]] = None   # 直前に送った一覧(名前, 初期)と時刻
 
+    # --- iPad対話のURL ---
+    def talk_url(self) -> str:
+        """iPad対話の表示URL。http/https以外・空・取得に失敗したときは空文字(=未設定。talkモードは選べない)。"""
+        fn = self._talk_url_provider
+        if fn is None:
+            return ""
+        try:
+            u = fn()
+        except Exception:  # noqa: BLE001
+            return ""
+        if not isinstance(u, str):
+            return ""
+        u = u.strip()
+        return u if u.lower().startswith(("http://", "https://")) and len(u) <= 512 and " " not in u and "\n" not in u else ""
+
+    def talk_frame_origin(self) -> str:
+        """CSP(frame-src)に足す、iPad対話の送り元(scheme://host:port)。未設定は空文字。"""
+        from urllib.parse import urlsplit
+        u = self.talk_url()
+        if not u:
+            return ""
+        try:
+            p = urlsplit(u)
+        except ValueError:
+            return ""
+        if not p.hostname:
+            return ""
+        return f"{p.scheme}://{p.netloc.rsplit('@', 1)[-1]}"
+
     # --- ログ・永続化 ---
     def _log(self, level: str, text: str) -> None:
         fn = getattr(self._logger, level, None) if self._logger is not None else None
@@ -486,6 +528,8 @@ class DisplayHub:
         try:
             with open(self._mode_path, "r", encoding="utf-8") as f:
                 m = f.read().strip()
+            if m == "talk" and not self.talk_url():
+                return DEFAULT_MODE     # URLが未設定なら、保存されていても使わない(空の画面にならないように)
             return m if m in MODES else DEFAULT_MODE
         except OSError:
             return DEFAULT_MODE
@@ -593,7 +637,9 @@ class DisplayHub:
         m = normalize_mode(mode)
         if m is None:
             return {"ok": False, "changed": False, "deferred": False, "mode": self.mode, "code": 400,
-                    "message": "modeは customer / survey / inventory / ocrtest / face のどれかを指定してください"}
+                    "message": "modeは customer / survey / inventory / ocrtest / face / talk のどれかを指定してください"}
+        if m == "talk" and not self.talk_url():
+            return {"ok": False, "changed": False, "deferred": False, "mode": self.mode, "code": 409, "message": TALK_NOT_SET_MESSAGE}
         with self._lock:
             self._resolve_locked()
             if m == self.mode:
@@ -622,8 +668,10 @@ class DisplayHub:
         with self._lock:
             return self.condition
 
-    def session_event(self, event: Any, condition: Any = None) -> Dict[str, Any]:
-        """ページからの回答中の通知。event: start / beat / end。アンケート表示中以外は受け付けない。"""
+    def session_event(self, event: Any, condition: Any = None, device: Any = None) -> Dict[str, Any]:
+        """ページからの回答中の通知。event: start / beat / end。アンケート表示中以外は受け付けない。
+        device: 通知を送ったiPadの端末ID。その端末だけアンケートを指定している(全体は別のモード)ときも、その端末の回答中として受け付ける
+        (回答中のロボット停止が、端末ごとの指定でも効くように)。登録のない端末ID・省略は、全体のモードで判定する。"""
         if event not in ("start", "beat", "end"):
             return {"ok": False, "code": 400, "message": "eventは start / beat / end のどれかにしてください"}
         cond = ""
@@ -633,7 +681,7 @@ class DisplayHub:
                 return {"ok": False, "code": 400, "message": err}
         with self._lock:
             self._resolve_locked()
-            if self.mode != "survey":
+            if self.effective_mode(device) != "survey":
                 return {"ok": False, "code": 409, "message": "いまはアンケートの表示中ではありません", "mode": self.mode}
             if cond:
                 self.set_condition(cond)
@@ -677,7 +725,7 @@ class DisplayHub:
         if cmd is None:
             return 400, {"ok": False, "error": err, "message": err}
         with self._lock:
-            if self.mode != "ocrtest":
+            if self.mode != "ocrtest" and "ocrtest" not in self.devices.modes_in_use():   # 全体、または接続中の端末が個別にOCRテストを出しているとき
                 return 409, {"ok": False, "error": "not ocrtest mode", "message": OCR_NOT_MODE_MESSAGE}
             action = cmd["action"]
             if action == "randomize":
@@ -705,7 +753,7 @@ class DisplayHub:
         return out
 
     # --- 接続中のiPad ---
-    def note_client(self, client: str, seen_ocr_seq: Optional[int] = None) -> None:
+    def note_client(self, client: str, seen_ocr_seq: Optional[int] = None, mode: Optional[str] = None) -> None:
         """状態を読みに来た端末を覚える(接続中の台数・最後に読んだ時刻を管理画面へ出すため)。
         ocrtestモードのとき、画面が表示している模擬POSの番号(seen)を受け取って、読み戻しとして記録する(読み取りだけで、状態は変えない)。"""
         now = self._clock()
@@ -714,7 +762,7 @@ class DisplayHub:
             if len(self._clients) > 64:
                 for k in [k for k, t in self._clients.items() if now - t > 60]:
                     self._clients.pop(k, None)
-            if (seen_ocr_seq is not None and self.mode == "ocrtest" and seen_ocr_seq == self.ocr["seq"]
+            if (seen_ocr_seq is not None and (mode or self.mode) == "ocrtest" and seen_ocr_seq == self.ocr["seq"]
                     and self.ocr["seq"] != 0):
                 self.ocr_seen = {"seq": seen_ocr_seq, "values": list(self.ocr["values"]), "at": self._wall()}
 
@@ -744,18 +792,42 @@ class DisplayHub:
             "last_saved_age_s": sa,
         }
 
-    def public_state(self) -> Dict[str, Any]:
+    def effective_mode(self, device_id: Any = None) -> str:
+        """その端末に表示するモード。端末が登録済みで個別に指定していればそれ、なければ全体のモード(self.mode)。
+        登録はしない(読むだけ)。iPad対話のURLが未設定になっていたら、個別の指定は使わず全体に合わせる。"""
+        d = self.devices.get(device_id) if device_id is not None else None
+        return self._effective_of(d)
+
+    def _effective_of(self, d: Optional[Dict[str, Any]]) -> str:
+        m = d.get("mode") if d else None
+        if m and (m != "talk" or self.talk_url()):
+            return m
+        return self.mode
+
+    def public_state(self, device_id: Any = None) -> Dict[str, Any]:
         """iPadと survey_monitor が読む状態(GET /display/api/state。iPadはログイン済みのセッション、survey_monitor は同じPCの中=ループバックから認証なしで。読み取り専用)。
-        survey_monitor の契約(mode, active, count, last_activity_age_s, condition, updated, session_state, saved_seq)を含む。"""
+        survey_monitor の契約(mode, active, count, last_activity_age_s, condition, updated, session_state, saved_seq)を含む。
+
+        device_id: ログイン済みのiPadが送った端末ID(?dev=)。形が正しければ端末として登録(来た順の番号)し、`mode` をその端末に表示するモード
+        (個別の指定、なければ全体)にして、全体のモードは `global_mode`、端末の情報は `device` に入れる。不正なIDは登録せず、全体のモードを返す。
+        ループバックの survey_monitor は device_id を付けないので、`mode` は従来どおり全体のモード。"""
         with self._lock:
             st = self._base_state_locked()
+            dev = self.devices.touch(device_id) if device_id is not None else None
+            eff = self._effective_of(dev)
             st.update(ok=True, rev=self.rev, mode_age_s=round(self._clock() - self.mode_since, 1),
                       pending_mode=self.pending["mode"] if self.pending else None,
                       survey_version=SURVEY_DEF["version"])
-            if self.mode in ("customer", "inventory"):
-                st["customer"] = self._customer()
-            if self.mode == "ocrtest":
+            if dev is not None:
+                st["mode"] = eff
+                st["global_mode"] = self.mode
+                st["device"] = {"n": dev["n"], "label": dev["label"], "name": dev["name"], "mode": dev["mode"]}
+            if eff in ("customer", "inventory"):
+                st["customer"] = self._customer(eff)
+            if eff == "ocrtest":
                 st["ocr_mock"] = self._ocr_public()
+            if eff == "talk":
+                st["talk"] = {"url": self.talk_url()}
         return st
 
     def admin_state(self) -> Dict[str, Any]:
@@ -763,11 +835,12 @@ class DisplayHub:
         with self._lock:
             st = self._base_state_locked()
             st.update(receiver=True, auto_face=self.auto_face, pending_mode=self.pending["mode"] if self.pending else None,
+                      talk_configured=bool(self.talk_url()),
                       ocr_mock=self._ocr_admin(), ipad=self.clients_summary(), backend="ipad",
                       mode_label=MODE_LABELS.get(self.mode, self.mode))
         return st
 
-    def _customer(self) -> Dict[str, Any]:
+    def _customer(self, mode: Optional[str] = None) -> Dict[str, Any]:
         if self._customer_provider is None:
             return build_customer_payload(None, None, None, None)
         try:
@@ -775,6 +848,12 @@ class DisplayHub:
         except Exception as exc:  # noqa: BLE001  (表示の組み立ての不具合で状態の応答を壊さない)
             self._log("warn", f"お客さん向け表示の組み立てに失敗: {exc!r}")
             return build_customer_payload(None, None, None, None)
+        if isinstance(c, dict) and mode and mode != self.mode:
+            # その端末だけ全体と違うモード: 「移動中です」はその端末が customer のときだけ(全体のモードの判定は使わない)
+            mv = c.pop("moving", None)
+            if mode == "customer" and isinstance(mv, dict) and mv.get("active") is True:
+                c["status"] = moving_status(mv.get("kind", ""))
+            return c
         return self._apply_moving(c)
 
     def _apply_moving(self, c: Any) -> Any:
@@ -808,6 +887,13 @@ class DisplayHub:
             return 503, {"ok": False, "error": "残数管理へ送れませんでした"}
         return 200, {"ok": True, "menu": str(menu).strip(), "remaining": remaining, "kind": plan["kind"],
                      "initial": plan["initial"], "raised_initial": plan["kind"] == "menu_init"}
+
+    def menu_state(self) -> Optional[Dict[str, Any]]:
+        """残数管理の menu_state(読み取り専用の API /api/menu_snapshot の元。新しい状態は持たない)。取れなければ None。"""
+        try:
+            return self._menu_state_provider() if self._menu_state_provider is not None else None
+        except Exception:  # noqa: BLE001
+            return None
 
     def menu_snapshot(self) -> Dict[str, Any]:
         """いまのメニュー一覧(残数管理の menu_state を整えたもの)。TLの管理画面のメニュー編集カード用。"""
@@ -859,6 +945,72 @@ class DisplayHub:
         self._log("info", f"メニュー編集: {plan['summary']} (全{len(plan['payload']['items'])}品を menu_init で送信)")
         return 200, {"ok": True, "op": plan["op"], "summary": plan["summary"], "count": len(plan["payload"]["items"]),
                      "items": [it["name"] for it in plan["payload"]["items"]]}
+
+    # --- 表示端末(管理画面の「表示端末」カード。呼び出し元が認証・権限(display.survey_mode)を確認済みの前提) ---
+    def devices_state(self) -> Dict[str, Any]:
+        """端末の一覧と、選べるモード。各端末の mode は個別の指定(None=全体に合わせる)、effective は実際に出ているモード。"""
+        from .display_devices import STALE_S
+        with self._lock:
+            tu = bool(self.talk_url())
+            out = []
+            for d in self.devices.snapshot():
+                eff = self._effective_of(d)
+                out.append(dict(d, effective=eff, effective_label=MODE_LABELS.get(eff, eff)))
+            return {"ok": True, "configured": True, "devices": out, "max": self.devices.max_devices,
+                    "stale_s": STALE_S, "global_mode": self.mode, "global_label": MODE_LABELS.get(self.mode, self.mode),
+                    "talk_configured": tu,
+                    "modes": [{"mode": m, "label": MODE_LABELS[m], "enabled": m != "talk" or tu} for m in MODES]}
+
+    def device_command(self, data: Any) -> Tuple[int, Dict[str, Any]]:
+        """端末の名前・個別モードの変更、名簿からの削除。
+          {"op":"set","id":端末ID,"name":名前(空=名前なし)}  /  {"op":"set","id":端末ID,"mode":null(=全体に合わせる)か モード名}  / 両方を同時でも可
+          {"op":"delete","id":端末ID}
+        余計な項目は断る。iPad対話(talk)は、URLが未設定なら選べない(409)。その端末が(全体または個別で)アンケートを出していて回答中のときは、
+        別のモードへ切り替えない(409。全体の手動切替と同じ。その人の回答を消さないため)。"""
+        def bad(msg: str, code: int = 400) -> Tuple[int, Dict[str, Any]]:
+            return code, {"ok": False, "configured": True, "error": msg, "message": msg}
+        if not isinstance(data, dict):
+            return bad("リクエストの形式が不正です")
+        op = data.get("op")
+        dev_id = data.get("id")
+        if op not in ("set", "delete") or not valid_device_id(dev_id):
+            return bad('リクエストは {"op": "set" か "delete", "id": 端末ID, ...} にしてください')
+        with self._lock:
+            if op == "delete":
+                if set(data) != {"op", "id"}:
+                    return bad("指定できない項目があります")
+                ok, err = self.devices.delete(dev_id)
+                if not ok:
+                    return bad(err, 404)
+                self._log("info", "表示端末を名簿から外しました")
+                return 200, self.devices_state()
+            if not set(data) <= {"op", "id", "name", "mode"} or not ({"name", "mode"} & set(data)):
+                return bad("指定できない項目があるか、変更する項目がありません(name か mode)")
+            dev = self.devices.get(dev_id)
+            if dev is None:
+                return bad("その端末は名簿にありません(古い端末として外された可能性があります)", 404)
+            mode_given = "mode" in data
+            new_mode = data.get("mode")
+            if mode_given:
+                if new_mode is not None and (not isinstance(new_mode, str) or new_mode not in MODES):
+                    return bad("modeは null(全体に合わせる)か customer / survey / inventory / ocrtest / face / talk のどれかにしてください")
+                if new_mode == "talk" and not self.talk_url():
+                    return bad(TALK_NOT_SET_MESSAGE, 409)
+                self._resolve_locked()
+                before = self._effective_of(dev)
+                after = new_mode or self.mode
+                if self.session.phase == "answering" and before == "survey" and after != "survey":
+                    return bad("アンケート回答中のため切り替えられません(回答が終わってからもう一度押してください)", 409)
+            if "name" in data:
+                ok, err = self.devices.set_name(dev_id, data.get("name"))
+                if not ok:
+                    return bad(err)
+            if mode_given:
+                ok, err = self.devices.set_mode(dev_id, new_mode)
+                if not ok:
+                    return bad(err)
+                self._log("info", f"表示端末({dev['label']})のモードを {new_mode or '全体に合わせる'} にしました")
+            return 200, self.devices_state()
 
     def status_for_ros(self) -> Dict[str, Any]:
         """/nokosahen/display_state に流す要約(ROS側から見える現在の表示)。"""

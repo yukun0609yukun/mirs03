@@ -12,6 +12,7 @@ from std_msgs.msg import Bool, Empty, String
 
 from . import announce_events as _announce_events
 from . import announce_settings as _announce_settings
+from . import motion_actions as _motion_actions
 from . import pr_intro as _pr_intro
 from . import behavior_rules as _rules
 from . import boundary_motion_guard as _bmg
@@ -789,8 +790,77 @@ class BehaviorDirector(Node):
         self.create_subscription(
             Empty, "/nokosahen/behavior_rules/reload", self._on_rules_reload, 5
         )
+        # 【2026-12-01追加】腕ふり(移動中)・呼びかけ時の頭の動き。設定は管理画面と同じファイル(motion_actions_file)。
+        # 既定はすべてOFF/none(ファイルが無ければ何も出さない=従来どおり)。/odom は、直進中の腕ふりがONのときだけ購読する。
+        self.declare_parameter("motion_actions_file", _motion_actions.DEFAULT_FILE)
+        self._ma_store = _motion_actions.MotionActionsStore(str(self.get_parameter("motion_actions_file").value))
+        self._ma_settings = dict(_motion_actions.DEFAULTS)
+        self._ma_tracker = _motion_actions.MotionTracker()
+        self._ma_planner = _motion_actions.ArmSwingPlanner()
+        self._ma_odom = None  # (受信時刻[monotonic], linear.x, angular.z)
+        self._ma_odom_sub = None
+        self._ma_last_load = 0.0
+        self._arm_cmd_pub = self.create_publisher(String, _motion_actions.ARM_COMMAND_TOPIC, 10)
+        self._head_cmd_pub = self.create_publisher(String, _motion_actions.HEAD_COMMAND_TOPIC, 10)
+        self._ma_timer = self.create_timer(0.2, self._motion_actions_tick)
         self._rules_timer = self.create_timer(1.0, self._rules_tick)
         self._timer = self.create_timer(1.0 / timer_hz, self._tick)
+
+    # ------------------------------------------------------------------ 【2026-12-01追加】腕ふり・頭の動き
+    def _ma_publish(self, pub, command: dict) -> None:
+        msg = String()
+        msg.data = dumps(command)
+        pub.publish(msg)
+
+    def _ma_subscribe_odom(self) -> None:
+        """/odom を購読する(直進中の腕ふりがONになって初めて。OFFのときは負荷ゼロ)。"""
+        try:
+            from nav_msgs.msg import Odometry
+            from rclpy.qos import qos_profile_sensor_data
+
+            self._ma_odom_sub = self.create_subscription(Odometry, "/odom", self._on_ma_odom, qos_profile_sensor_data)
+        except Exception as exc:  # noqa: BLE001
+            self._ma_odom_sub = False  # 作れなかった(再試行しない)。腕は振らない
+            self.get_logger().warn(f"腕ふり: /odom を購読できません({exc})。腕は振りません")
+
+    def _on_ma_odom(self, msg) -> None:
+        try:
+            self._ma_odom = (time.monotonic(), float(msg.twist.twist.linear.x), float(msg.twist.twist.angular.z))
+        except Exception:  # noqa: BLE001
+            self._ma_odom = None
+
+    def _motion_actions_tick(self) -> None:
+        """5Hz。実際の速度(/odom)から 直進/旋回/停止 を判定し、設定どおりに腕を左右交互に振る/止める(状態が変わったときだけ発行)。
+        緊急停止中・停止中・速度データが古いとき・設定OFFのときは止める。手動運転中も、実際に動いていれば同じ判定(腕ふりの設定に従う)。"""
+        try:
+            now = time.monotonic()
+            if now - self._ma_last_load >= 1.0:
+                self._ma_last_load = now
+                self._ma_settings = self._ma_store.load()
+            s = self._ma_settings
+            enabled = bool(s.get("arm_swing_straight"))
+            if enabled and self._ma_odom_sub is None:
+                self._ma_subscribe_odom()
+            odom = self._ma_odom
+            fresh = bool(enabled and odom is not None and (now - odom[0]) <= _motion_actions.STALE_SEC)
+            motion = self._ma_tracker.update(now, odom[1] if odom else 0.0, odom[2] if odom else 0.0, fresh)
+            for command in self._ma_planner.step(motion, s, bool(self._estop_active)):
+                self._ma_publish(self._arm_cmd_pub, command)
+        except Exception as exc:  # noqa: BLE001 - 腕ふりの不具合で、director本体を止めない
+            self.get_logger().warn(f"腕ふりの処理で例外(無視して続行): {exc}", throttle_duration_sec=30.0)
+
+    def _maybe_head_action(self, mode: str, person_target) -> None:
+        """呼びかけ(発話の依頼)を出した場面で、head_action(none/bow/look/greet)どおりの頭のコマンドを1回だけ出す。
+        安全系のモード(緊急停止・手動運転・アンケート中・近接停止など)・人がいないときは出さない。none なら何も出さない。"""
+        try:
+            cmd = _motion_actions.head_command_for(getattr(self, "_ma_settings", {}).get("head_action"))
+            if cmd is None or mode in _SAFETY_MODES or self._estop_active:
+                return
+            if person_target is None and mode != "FACE_PERSON" and not mode.startswith("APPROACH"):
+                return
+            self._ma_publish(self._head_cmd_pub, cmd)
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().warn(f"頭の動きの発行で例外(無視して続行): {exc}", throttle_duration_sec=30.0)
 
     def _on_pins(self, msg: String) -> None:
         data = loads(msg.data, None)
@@ -2052,7 +2122,7 @@ class BehaviorDirector(Node):
             "exploring": self._mapping_or_exploring,
         }))
 
-    def _publish_announce_if_needed(self, text: str, min_interval: Optional[float] = None) -> None:
+    def _publish_announce_if_needed(self, text: str, min_interval: Optional[float] = None) -> bool:
         now = self.get_clock().now()
         elapsed = (now - self._last_announce_time).nanoseconds / 1e9
         interval = (
@@ -2065,7 +2135,7 @@ class BehaviorDirector(Node):
         # メリット文のローテーションで文面が変わると毎回依頼していた)。
         # 起動後の最初の1回だけは即時に出す。
         if self._last_announce_time_set and elapsed < interval:
-            return
+            return False
         self._last_announce_time_set = True
         msg = String()
         msg.data = text
@@ -2077,6 +2147,7 @@ class BehaviorDirector(Node):
 
         self._last_announce = text
         self._last_announce_time = now
+        return True  # 【2026-12-01】発話の依頼を実際に出した(頭の動きの1回きりの合図に使う)
 
     def _publish_stop(self) -> None:
         self._cmd_vel_pub.publish(Twist())
@@ -2919,7 +2990,9 @@ class BehaviorDirector(Node):
         ) and self._announce_facing_ok(eff, mode):
             # 発話間隔の短縮(方針)は安全系ホールド/estop中は適用しない。
             interval = None if mode in _SAFETY_MODES else eff.announce_min_interval_seconds
-            self._publish_announce_if_needed(announce_text, interval)
+            if self._publish_announce_if_needed(announce_text, interval):
+                # 【2026-12-01追加】呼びかけを出した場面(1回の呼びかけにつき1回だけ)で、設定(head_action)どおりに頭を動かす
+                self._maybe_head_action(mode, crowd_state.get("person_target"))
 
 
 # 【2026-11-04】カメラ障害物停止を免除してよいmode(その場の旋回だけ。止まって待つ POLICY_NO_SCAN / NEAR_PERSON_HOLD も動かないので可)。

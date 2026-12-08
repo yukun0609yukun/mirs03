@@ -201,6 +201,7 @@ if [ "${cmd%% *}" = "bash" ]; then
       echo "proc.person_target_detector=0"; echo "proc.rear_camera_persons=0"
       echo "load=${FAKE_LOAD:-2.50}"; echo "cores=6"; echo "epoch=$(date +%s)"
       echo "scan_hz=10.01"; echo "ticks_hz=${FAKE_TICKS-49.9}"
+      echo "head_connected=${FAKE_HEAD-true}"
       echo "topic./scan=1"; echo "topic./wheel_ticks=1"; echo "topic./estop_state=1"; echo "estop_val=data: false"
       exit 0 ;;
   esac
@@ -323,6 +324,43 @@ class FakeFlowTest(unittest.TestCase):
         self.assertIn("--person-detector --rear-cameras", self.cmds())
         self.assertIn("[NG] プロセス person_target_detector", r.stdout)
         self.assertIn("[NG] プロセス rear_camera_persons", r.stdout)
+
+    def test_default_has_no_head(self):
+        r = self.go(["--yes"])
+        self.assertNotIn("--head", self.cmds())
+        self.assertNotIn("head_serial_node", r.stdout)
+        self.assertNotIn("頭・腕", r.stdout)
+        d = self.go(["--dry-run"])
+        self.assertNotIn("--head", d.stdout)
+
+    def test_head_without_port_is_passed_and_checked(self):
+        r = self.go(["--yes", "--head"])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertRegex(self.cmds(), r"start_all\.sh manual .*--head --wait 60")
+        self.assertIn("[OK] 頭・腕(head_serial_node) : connected=true", r.stdout)
+        self.assertIn("[OK] 再起動 : manual +頭・腕", r.stdout)
+        for line in self.cmds().splitlines():  # 自分を止めない
+            for pat in stop_patterns():
+                self.assertIsNone(re.search(pat, line), f"{pat}: {line}")
+
+    def test_head_with_port_is_passed(self):
+        self.go(["--yes", "--head", "socket://198.51.100.3:5004", "--cameras"])
+        self.assertIn("--head socket://198.51.100.3:5004 --wait 60", self.cmds())
+        self.go(["--yes", "--head", "/dev/serial/by-id/usb-Arduino_x_3433030343635121C010-if00"])
+        self.assertIn("--head /dev/serial/by-id/usb-Arduino_x_3433030343635121C010-if00 --wait 60", self.cmds())
+
+    def test_head_connected_false_or_missing_warns_but_not_ng(self):
+        r = self.go(["--yes", "--head"], env={"FAKE_HEAD": "false"})
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("[警告] 頭・腕(head_serial_node) : connected=false", r.stdout)
+        r = self.go(["--yes", "--head"], env={"FAKE_HEAD": ""})
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("[警告] 頭・腕(head_serial_node) : /nokosahen/head/state を取得できず", r.stdout)
+
+    def test_head_dry_run_shows_head(self):
+        d = self.go(["--dry-run", "--head", "socket://h:1"])
+        self.assertIn("--head socket://h:1", d.stdout)
+        self.assertIn("頭・腕", d.stdout)
 
 
 if __name__ == "__main__":

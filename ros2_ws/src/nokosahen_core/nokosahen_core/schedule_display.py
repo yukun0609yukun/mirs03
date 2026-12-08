@@ -36,7 +36,7 @@ DISPLAY_REQUEST_TOPIC = sp.DISPLAY_REQUEST_TOPIC
 TICK_SEC = 2.0
 RETRY_AFTER_FAILURE_SEC = 10.0   # set_modeが失敗したときの再試行間隔(失敗は切替の呼び出しに限る)
 DEFAULT_BASELINE_FILE = "~/.nokosahen_schedule_display_baseline.json"
-VALID_MODES = ("customer", "survey", "ocrtest", "inventory", "face")   # inventory(残数入力)・face(顔)はスケジュールからは指定しないが、元のモードとして覚える
+VALID_MODES = ("customer", "survey", "ocrtest", "inventory", "face", "talk")   # inventory(残数入力)・face(顔)・talk(iPad対話)はスケジュールからは指定しないが、元のモードとして覚える
 
 STATE_IDLE = "idle"        # スケジュールによる切替をしていない
 STATE_OK = "ok"            # 要求どおりのモード

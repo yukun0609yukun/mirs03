@@ -511,7 +511,7 @@ class PageTest(unittest.TestCase):
         self.assertTrue(all(q.get("required") for q in d["questions"]))
         self.assertEqual(dsv.SURVEY_DEFS["r1"]["version"], "r1")
         # 画面: 5段階の色、「えらんでね」、完了画面の件数、残り問数
-        for s in ('data-v', 'えらんでね', 'doneCount', 'idleCount', 'bubble', 'ラスト！', '回答者です'):
+        for s in ('data-v', 'えらんでね', 'doneCount', 'idleCount', 'bubble', 'ラスト', '回答者です'):
             self.assertIn(s, self.html)
 
     def test_survey_json_cannot_break_out_of_script(self):

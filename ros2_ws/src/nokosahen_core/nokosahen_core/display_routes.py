@@ -14,7 +14,9 @@
                                       外部IPからはログイン済みのCookieが無い限り401。X-Forwarded-For は信用しない(リバースプロキシ越しではない前提)
 ログイン済みセッションで許すもの
   GET  /display/face                  顔(ロボットの顔のアニメーションだけのHTML。Safariで単独で開いて確認する用。未ログインはログイン画面を401で返す)
-  GET  /display/api/state             モード・回答中か・お客さん向けの文言と残数
+  GET  /display/api/state             モード・回答中か・お客さん向けの文言と残数。`?dev=端末ID`(ブラウザが持つランダムなID。形は display_devices.valid_device_id)を付けると、
+                                      端末として登録(来た順の1台目、2台目…)され、その端末に表示するモード(管理画面で個別に指定したもの、なければ全体)を返す。
+                                      不正なIDは登録せず、全体のモードを返す。登録できるのはログイン済みの端末だけ(ループバックの survey_monitor は登録しない)
   POST /display/api/survey/session    回答中の通知(start/beat/end。アンケート表示中のときだけ有効)
   POST /display/api/survey/answer     アンケート回答の追加(設問に合う内容だけ。保存ファイルの上限あり)
   POST /display/api/inventory         残数の入力
@@ -31,6 +33,7 @@
 from __future__ import annotations
 
 import base64
+import datetime
 import hmac
 import json
 import secrets
@@ -66,6 +69,14 @@ _CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inlin
         "connect-src 'self'; manifest-src 'self'; frame-src about:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+def csp_with_frame(origin: str) -> str:
+    """本体の画面のCSP。iPad対話(talkモード)の iframe を出せるよう、frame-src にその送り元(scheme://host:port)だけを足す。
+    origin は DisplayHub.talk_frame_origin() が検証した値(空なら足さない)。念のため、CSPを壊す文字を含むものは足さない。"""
+    if not origin or any(c in origin for c in " ;,'\"\r\n"):
+        return _CSP
+    return _CSP.replace("frame-src about:;", f"frame-src about: {origin};")
+
+
 def is_display_path(path: str) -> bool:
     return path == DISPLAY_PREFIX or path.startswith(DISPLAY_PREFIX + "/")
 
@@ -73,6 +84,88 @@ def is_display_path(path: str) -> bool:
 def is_loopback(addr: Any) -> bool:
     """接続元(TCPの相手)がこのPC自身か。X-Forwarded-For などのヘッダは見ない(偽装できるため)。"""
     return str(addr) in LOOPBACK_ADDRS
+
+
+# ---------------------------------------------------------------------------
+# メニュー・残数の読み取り専用スナップショット(2台目の iPad対話 talk_server が、有線で読む)。docs/ipad_talk_menu_sync.md
+# ---------------------------------------------------------------------------
+MENU_SNAPSHOT_PATH = "/api/menu_snapshot"
+SNAPSHOT_MAX_ITEMS = 12
+SNAPSHOT_MAX_NAME = 40
+SNAPSHOT_SOURCES = ("manual", "ocr", "unknown")
+
+
+def parse_allow_ips(value: Any) -> frozenset:
+    """"198.51.100.3,127.0.0.1"(カンマ・空白区切り)か、文字のリスト → IPアドレスの集合。空・不正な型は空集合(ループバックだけが許される)。"""
+    if isinstance(value, str):
+        parts = value.replace(",", " ").split()
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        parts = [str(p).strip() for p in value]
+    else:
+        parts = []
+    return frozenset(p for p in parts if p)
+
+
+def snapshot_ip_allowed(addr: Any, allow_ips: Any) -> bool:
+    """接続元(TCPの相手。X-Forwarded-Forは見ない)が、許可IPの一覧(menu_snapshot_allow_ips)にあるか。
+    ループバックも、一覧に書いてあるときだけ許す(IPv4射影の ::ffff:a.b.c.d は a.b.c.d として見る)。"""
+    a = str(addr)
+    if a.lower().startswith("::ffff:"):
+        a = a[7:]
+    return a in parse_allow_ips(allow_ips)
+
+
+def _snap_int(v: Any) -> Optional[int]:
+    if isinstance(v, bool) or not isinstance(v, int):
+        return None
+    return v if v >= 0 else None
+
+
+def build_menu_snapshot(menu_state: Any, now: Optional[float] = None) -> Dict[str, Any]:
+    """本体が持っているいまの状態(残数管理の menu_state)から、読み取り専用のスナップショットを作る。新しい状態は持たない。
+
+    key は名前そのもの(本体のメニューは名前で管理されている)。remaining が数でないものは null(嘘の0にしない)。
+    source は、残数管理が「手入力」と「OCR」を区別して持っていないので、いまは常に "unknown"。
+    updated_at / age_s は、残数管理が出した時刻(stamp)から。時刻として読めないときは null(受け取る側は古い扱いにしてよい)。"""
+    now = time.time() if now is None else now
+    ms = menu_state if isinstance(menu_state, dict) else {}
+    raw = ms.get("items")
+    items: List[Dict[str, Any]] = []
+    for it in (raw if isinstance(raw, list) else []):
+        if not isinstance(it, dict) or len(items) >= SNAPSHOT_MAX_ITEMS:
+            continue
+        name = str(it.get("name", "")).strip()[:SNAPSHOT_MAX_NAME]
+        if not name:
+            continue
+        remaining = _snap_int(it.get("remaining"))
+        items.append({"key": name, "name": name, "initial": _snap_int(it.get("initial")), "remaining": remaining,
+                      "sold_out": None if remaining is None else remaining == 0, "source": "unknown"})
+    stamp = ms.get("stamp")
+    updated_at: Optional[str] = None
+    age_s: Optional[float] = None
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and stamp > 1e9:
+        age_s = round(max(0.0, now - float(stamp)), 1)
+        updated_at = datetime.datetime.fromtimestamp(float(stamp)).astimezone().isoformat(timespec="seconds")
+    return {"ok": True, "version": 1, "updated_at": updated_at, "age_s": age_s, "items": items}
+
+
+def handle_menu_snapshot_get(handler: Any, hub: Any, allow_ips: Any, logged_in: Callable[[], bool]) -> None:
+    """GET /api/menu_snapshot。許すのは、(a)ログイン済み、(b)許可IP(menu_snapshot_allow_ips。既定は2台目とループバック)からの接続だけ。それ以外は403。
+    読み取り専用(GETだけ)。応答は小さく、キャッシュしない。個人情報・秘密は含めない。"""
+    client = _client(handler)
+    if not snapshot_ip_allowed(client, allow_ips):
+        try:
+            ok = bool(logged_in())
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
+            _json(handler, HTTPStatus.FORBIDDEN, {"ok": False, "error": "forbidden"})
+            return
+    try:
+        ms = hub.menu_state()
+    except Exception:  # noqa: BLE001
+        ms = None
+    _json(handler, HTTPStatus.OK, build_menu_snapshot(ms))
 
 
 class RateLimiter:
@@ -239,7 +332,7 @@ class DisplayContext:
 
 
 def _send(handler: Any, status: int, body: bytes, ctype: str, cache: str = "no-store",
-          extra: Optional[List[Tuple[str, str]]] = None) -> None:
+          extra: Optional[List[Tuple[str, str]]] = None, csp: Optional[str] = None) -> None:
     handler.send_response(status)
     handler.send_header("Content-Type", ctype)
     handler.send_header("Content-Length", str(len(body)))
@@ -247,7 +340,7 @@ def _send(handler: Any, status: int, body: bytes, ctype: str, cache: str = "no-s
     handler.send_header("X-Content-Type-Options", "nosniff")
     handler.send_header("Referrer-Policy", "no-referrer")
     handler.send_header("X-Frame-Options", "DENY")
-    handler.send_header("Content-Security-Policy", _CSP)
+    handler.send_header("Content-Security-Policy", csp or _CSP)
     for k, v in (extra or []):
         handler.send_header(k, v)
     handler.end_headers()
@@ -302,7 +395,8 @@ def handle_get(handler: Any, path: str, query: str, ctx: DisplayContext) -> bool
     logged_in = ctx.auth.valid(cookie_token(handler))
     if path in ("/display", "/display/"):
         # 状態は読まない。ログイン済みなら本体の画面、未ログインならログインフォームだけの画面
-        _send(handler, HTTPStatus.OK, ctx.page_getter() if logged_in else ctx.login_page_getter(), "text/html; charset=utf-8")
+        _send(handler, HTTPStatus.OK, ctx.page_getter() if logged_in else ctx.login_page_getter(), "text/html; charset=utf-8",
+              csp=csp_with_frame(ctx.hub.talk_frame_origin()) if logged_in else None)
         return True
     if path == "/display/face":
         # 顔(元のHTMLそのもの)。/display と同じログインが要る。未ログインは顔を返さず、ログイン画面(ログインすると読み込み直して顔になる)を401で返す
@@ -321,9 +415,10 @@ def handle_get(handler: Any, path: str, query: str, ctx: DisplayContext) -> bool
         raw = (q.get("seen") or [None])[0]
         if raw is not None and raw.isdigit() and len(raw) <= 16:
             seen = int(raw)
+        dev = (q.get("dev") or [None])[0] if logged_in else None    # 端末の登録は、ログイン済みの端末だけ(不正なIDは hub が無視して全体のモードを返す)
+        st = ctx.hub.public_state(dev)
         if logged_in:
-            ctx.hub.note_client(client, seen)     # 接続中のiPadとして数える(survey_monitor は数えない)
-        st = ctx.hub.public_state()
+            ctx.hub.note_client(client, seen, st.get("mode"))     # 接続中のiPadとして数える(survey_monitor は数えない)
         if ctx.build:
             st["build"] = ctx.build
         _json(handler, HTTPStatus.OK, st)
@@ -396,10 +491,10 @@ def handle_post(handler: Any, path: str, query: str, ctx: DisplayContext) -> boo
         if data is None:
             _json(handler, err[0], {"ok": False, "error": err[1]})
             return True
-        if not set(data) <= {"event", "condition"}:
+        if not set(data) <= {"event", "condition", "device"}:
             _json(handler, HTTPStatus.BAD_REQUEST, {"ok": False, "error": "不明な項目があります"})
             return True
-        r = ctx.hub.session_event(data.get("event"), data.get("condition"))
+        r = ctx.hub.session_event(data.get("event"), data.get("condition"), data.get("device"))
         _json(handler, r.pop("code", 200), r)
         return True
     if path == "/display/api/survey/answer":

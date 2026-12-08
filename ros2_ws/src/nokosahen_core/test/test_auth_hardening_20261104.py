@@ -41,7 +41,8 @@ class RestrictedRoleTest(unittest.TestCase):
 
     def test_restricted_caps_are_minimal(self):
         self.assertEqual(roles.role_caps(roles.ROLE_RESTRICTED),
-                         {"session.logout", "safe.estop_engage", "robot.manual_drive", "behavior.face_switch"})
+                         {"session.logout", "safe.estop_engage", "robot.manual_drive", "behavior.face_switch",
+                          "arm.stop", "head.stop", "talk.stop", "demo.stop"})   # 腕・頭・iPad対話・展示デモの「止める」は、安全のため、誰でも(2026-12-01 に、期待値を更新)
 
     def test_restricted_allowed_and_denied(self):
         self.assertTrue(self.auth("restricted", "/api/teleop", {"forward": 0.1}).allowed)

@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="のこさへん">
+<meta name="theme-color" content="#f5f4ef">
+<title>のこさへんとお話し</title>
+<style>
+  :root {
+    --bg: #f5f4ef;
+    --ink: #2b2a27;
+    --sub: #6f6c64;
+    --card: #ffffff;
+    --line: #e2dfd5;
+    --accent: #c8643b;     /* 待機中のマイク */
+    --listening: #d6333a;  /* 聞き取り中のマイク */
+    --thinking: #b08a2e;
+    --speaking: #3f8a5a;
+    --error: #b3261e;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+    -webkit-text-size-adjust: 100%;
+    padding: calc(env(safe-area-inset-top) + 20px)
+             calc(env(safe-area-inset-right) + 24px)
+             calc(env(safe-area-inset-bottom) + 20px)
+             calc(env(safe-area-inset-left) + 24px);
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    min-height: 100dvh;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  h1 {
+    margin: 0 0 12px;
+    text-align: center;
+    font-size:clamp(36px, 4.5vw, 53px);
+    font-weight: 700;
+    letter-spacing: 0.06em;
+  }
+  #status {
+    align-self: center;
+    min-width: 12em;
+    text-align: center;
+    padding: 10px 28px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 2px solid var(--line);
+    font-size:clamp(28px, 3vw, 36px);
+    font-weight: 600;
+    color: var(--sub);
+    transition: color .2s, border-color .2s;
+  }
+  #status.listening { color: var(--listening); border-color: var(--listening); }
+  #status.thinking  { color: var(--thinking);  border-color: var(--thinking); }
+  #status.speaking  { color: var(--speaking);  border-color: var(--speaking); }
+  #status.error     { color: var(--error);     border-color: var(--error); }
+
+  main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    margin-top: 18px;
+    min-height: 0;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 16px 22px;
+  }
+  .label {
+    font-size:22px;
+    color: var(--sub);
+    margin-bottom: 6px;
+  }
+  #reply {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 160px;
+  }
+  #replyText {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    font-size:clamp(39px, 5vw, 62px);
+    line-height: 1.5;
+    font-weight: 600;
+    overflow-y: auto;
+    word-break: break-word;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  #userText {
+    font-size:clamp(28px, 3vw, 36px);
+    min-height: 1.6em;
+    line-height: 1.5;
+    word-break: break-word;
+  }
+  #userText.interim { color: var(--sub); }
+
+  .mic-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  #mic {
+    width: clamp(150px, 22vw, 200px);
+    height: clamp(150px, 22vw, 200px);
+    border-radius: 50%;
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18);
+    cursor: pointer;
+    transition: background .2s, transform .1s;
+    touch-action: manipulation;
+  }
+  #mic:active { transform: scale(0.96); }
+  #mic svg { width: 46%; height: 46%; }
+  #mic.listening {
+    background: var(--listening);
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  #mic:disabled { background: #b9b5aa; box-shadow: none; animation: none; cursor: default; }
+  @keyframes pulse {
+    0%   { box-shadow: 0 0 0 0 rgba(214,51,58,.55); }
+    70%  { box-shadow: 0 0 0 28px rgba(214,51,58,0); }
+    100% { box-shadow: 0 0 0 0 rgba(214,51,58,0); }
+  }
+  #micHint { font-size:25px; color: var(--sub); text-align: center; }
+
+  form {
+    display: flex;
+    gap: 12px;
+  }
+  #textInput {
+    flex: 1;
+    min-width: 0;
+    font-size:29px;
+    padding: 14px 18px;
+    min-height: 60px;
+    border-radius: 14px;
+    border: 2px solid var(--line);
+    background: var(--card);
+    color: var(--ink);
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  #textInput:focus { outline: none; border-color: var(--accent); }
+  #sendBtn {
+    font-size:29px;
+    font-weight: 700;
+    min-width: 120px;
+    min-height: 60px;
+    border-radius: 14px;
+    border: none;
+    background: var(--ink);
+    color: #fff;
+    touch-action: manipulation;
+  }
+  #sendBtn:disabled { background: #b9b5aa; }
+</style>
+</head>
+<body>
+  <h1>のこさへんとお話し</h1>
+  <div id="status" role="status" aria-live="polite">待機中</div>
+
+  <main>
+    <section id="reply" class="card" aria-label="のこさへんの返答">
+      <div class="label">のこさへん</div>
+      <div id="replyText">マイクをおして、はなしかけてね</div>
+    </section>
+
+    <section class="card" aria-label="あなたの言葉">
+      <div class="label">あなた</div>
+      <div id="userText"></div>
+    </section>
+
+    <div class="mic-wrap">
+      <button id="mic" type="button" aria-label="話しかける">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+          <path d="M5 10v1a7 7 0 0 0 14 0v-1"></path>
+          <line x1="12" y1="18" x2="12" y2="22"></line>
+          <line x1="8" y1="22" x2="16" y2="22"></line>
+        </svg>
+      </button>
+      <div id="micHint">おして話す / もう一度おすと止まる</div>
+    </div>
+
+    <form id="textForm" autocomplete="off">
+      <input id="textInput" type="text" enterkeyhint="send" placeholder="文字で話しかける" aria-label="文字で話しかける">
+      <button id="sendBtn" type="submit">送信</button>
+    </form>
+  </main>
+
+<script>
+(function () {
+  'use strict';
+
+  var statusEl  = document.getElementById('status');
+  var replyEl   = document.getElementById('replyText');
+  var userEl    = document.getElementById('userText');
+  var micBtn    = document.getElementById('mic');
+  var micHint   = document.getElementById('micHint');
+  var form      = document.getElementById('textForm');
+  var input     = document.getElementById('textInput');
+  var sendBtn   = document.getElementById('sendBtn');
+
+  var busy = false;       // /api/talk 送信中
+  var listening = false;  // 音声認識中
+  var recognition = null;
+  var finalSent = false;  // 今回の認識で送信済みか (二重送信防止)
+  var speakTimer = null;
+
+  // ---- 状態表示 ----
+  function setStatus(text, cls) {
+    statusEl.textContent = text;
+    statusEl.className = cls || '';
+  }
+
+  function updateControls() {
+    micBtn.disabled = !recognition || (busy && !listening);
+    sendBtn.disabled = busy;
+    micBtn.classList.toggle('listening', listening);
+    micBtn.setAttribute('aria-label', listening ? '聞き取りを止める' : '話しかける');
+  }
+
+  // 認識エラーの日本語メッセージ
+  var ERROR_MESSAGES = {
+    'not-allowed': 'マイクの使用が許可されていません（設定を確認してね）',
+    'service-not-allowed': '音声認識が使えません（設定を確認してね）',
+    'no-speech': '声が聞こえなかったよ。もう一度おしてね',
+    'audio-capture': 'マイクが見つかりません',
+    'network': 'ネットワークエラーで音声認識できませんでした',
+    'aborted': '聞き取りを中断しました',
+    'language-not-supported': '日本語の音声認識に対応していません',
+    'bad-grammar': '音声認識でエラーが起きました'
+  };
+
+  // ---- サーバへ送信 ----
+  function sendTalk(text) {
+    text = (text || '').trim();
+    if (!text || busy) return;
+    busy = true;
+    updateControls();
+    clearTimeout(speakTimer);
+    userEl.textContent = text;
+    userEl.classList.remove('interim');
+    setStatus('考え中…', 'thinking');
+
+    fetch('/api/talk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: text, greeting: true })
+    })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (!res.ok || !data.ok) {
+            throw new Error(data.error || ('HTTP ' + res.status));
+          }
+          return data;
+        });
+      })
+      .then(function (data) {
+        replyEl.textContent = data.reply || '';
+        setStatus('お話し中', 'speaking');
+        // 発声の長さはわからないので、文字数から目安の時間だけ「お話し中」を表示
+        var ms = Math.min(15000, 2000 + (data.reply || '').length * 180);
+        speakTimer = setTimeout(function () {
+          if (!busy && !listening) setStatus('待機中', '');
+        }, ms);
+      })
+      .catch(function (err) {
+        setStatus('エラー: ' + (err && err.message ? err.message : '送信に失敗しました'), 'error');
+      })
+      .then(function () {
+        busy = false;
+        updateControls();
+      });
+  }
+
+  // ---- テキスト入力 ----
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var t = input.value;
+    if (!t.trim()) return;
+    input.value = '';
+    input.blur();
+    sendTalk(t);
+  });
+
+  // ---- 音声認識 ----
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    micBtn.disabled = true;
+    micHint.textContent = 'このブラウザでは音声認識が使えません。下の入力欄から文字で話しかけてね';
+    setStatus('音声認識なし（文字入力のみ）', 'error');
+  } else {
+    recognition = new SR();
+    recognition.lang = 'ja-JP';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = function () {
+      listening = true;
+      finalSent = false;
+      clearTimeout(speakTimer);
+      userEl.textContent = '';
+      userEl.classList.add('interim');
+      setStatus('聞き取り中…', 'listening');
+      updateControls();
+    };
+
+    recognition.onresult = function (event) {
+      var interim = '';
+      var finalText = '';
+      for (var i = event.resultIndex; i < event.results.length; i++) {
+        var r = event.results[i];
+        if (r.isFinal) finalText += r[0].transcript;
+        else interim += r[0].transcript;
+      }
+      if (finalText && !finalSent) {
+        // 最終結果が出たら自動で送信
+        finalSent = true;
+        try { recognition.stop(); } catch (e) {}
+        listening = false;
+        updateControls();
+        sendTalk(finalText);
+      } else if (interim && !finalSent) {
+        userEl.textContent = interim;
+        userEl.classList.add('interim');
+      }
+    };
+
+    recognition.onerror = function (event) {
+      listening = false;
+      var msg = ERROR_MESSAGES[event.error] || ('音声認識エラー（' + event.error + '）');
+      setStatus(msg, 'error');
+      updateControls();
+    };
+
+    recognition.onend = function () {
+      var wasListening = listening;
+      listening = false;
+      userEl.classList.remove('interim');
+      // 結果なしで終了した場合は待機中に戻す (エラー表示中・送信中は維持)
+      if (wasListening && !finalSent && !busy) {
+        setStatus('待機中', '');
+      }
+      updateControls();
+    };
+
+    micBtn.addEventListener('click', function () {
+      if (listening) {
+        // もう一度押すと停止
+        try { recognition.stop(); } catch (e) {}
+        return;
+      }
+      if (busy) return;
+      try {
+        recognition.start();
+      } catch (e) {
+        setStatus('音声認識を開始できませんでした', 'error');
+      }
+    });
+  }
+
+  updateControls();
+})();
+</script>
+</body>
+</html>

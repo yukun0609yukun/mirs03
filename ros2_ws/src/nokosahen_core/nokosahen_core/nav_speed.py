@@ -830,8 +830,11 @@ class NavSpeedController:
         return out
 
     # --- 変更
-    def apply(self, requested: Any, confirm_high: bool = False) -> Tuple[int, Dict[str, Any]]:
-        """(HTTPステータス, 応答)。400=不正値/要確認、409=Nav2未起動(値は記憶)、200=反映試行済み。"""
+    def apply(self, requested: Any, confirm_high: bool = False, persist: bool = True) -> Tuple[int, Dict[str, Any]]:
+        """(HTTPステータス, 応答)。400=不正値/要確認、409=Nav2未起動(値は記憶)、200=反映試行済み。
+
+        persist=False(【2026-12-08】power_operator=ADMIN_ACCOUNTの一時的な変更): Nav2未起動のときも「記憶」ファイル(~/.nokosahen_nav_speed.json)を書かない。
+        実行中のNav2へのパラメータ反映だけ(Nav2を再起動すれば元の既定に戻る)。"""
         pre = precheck_nav_request(requested, confirm_high)
         if pre is not None:
             return pre
@@ -843,7 +846,7 @@ class NavSpeedController:
             notes.append(f"指定値 {raw:g} が範囲外のため {v:g} m/s に丸めました(範囲 {NAV_SPEED_MIN:g}〜{NAV_SPEED_MAX:g})。")
         base = {"nav_max_speed_requested": raw, "clamped": clamped}
         if self._client is None:
-            return 409, self._not_running(v, base, notes)
+            return 409, self._not_running(v, base, notes, persist)
 
         result: Dict[str, Any] = {}
 
@@ -857,7 +860,7 @@ class NavSpeedController:
             return 504, dict(base, error="timeout", message="Nav2への反映が時間切れです。")
         running, node_results, readback = result["r"]
         if not running:
-            return 409, self._not_running(v, base, notes)
+            return 409, self._not_running(v, base, notes, persist)
 
         all_ok = all(n["ok"] for n in node_results)
         if all_ok:
@@ -882,8 +885,8 @@ class NavSpeedController:
         })
         return 200, payload
 
-    def _not_running(self, v: float, base: Dict[str, Any], notes: List[str]) -> Dict[str, Any]:
-        saved = save_nav_speed(v, self._save_path, self._now())
+    def _not_running(self, v: float, base: Dict[str, Any], notes: List[str], persist: bool = True) -> Dict[str, Any]:
+        saved = save_nav_speed(v, self._save_path, self._now()) if persist else False
         msg = "Nav2が起動していません(地図作成/位置合わせの開始後に再度設定してください)。"
         if saved:
             msg += f" {v:g} m/s を記憶しました。次にNav2を起動するとき(12時間以内)の既定値になります。"

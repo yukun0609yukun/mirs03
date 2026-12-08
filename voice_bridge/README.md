@@ -29,11 +29,15 @@ python3 voice_bridge.py
 | `VOICE_OUTPUT_DEVICE` | (OSデフォルト) | `scripts/setup_udev_rules.sh`で確認したUSB音声アダプタの固定名 |
 | `VOICE_BRIDGE_PORT` | `8100` | 待受ポート |
 | `VOICE_MAX_SENTENCES` | `2` | Ollamaが作った発話を先頭何文までにするか(0以下=切らない。固定文・フォールバック文は対象外) |
+| `VOICE_STREAMING` | `1` | ストリーミング発話(Ollamaの文が届くたびに合成・再生。最初の音までが速い)。`0` で従来の全文生成→全文合成→再生。2026-11-30の班員版 |
+| `VOICE_STREAM_SOFT_SPLIT_CHARS` / `VOICE_STREAM_PREFETCH` | `25` / `2` | 長い文を読点で切り始める文字数 / 先に合成しておく文数 |
+| `VOICE_KANA` | `1` | `0` で読み変換(漢字→ひらがな、pykakasi + food_dict.json)を無効化 |
+| `FOOD_DICT_PATH` | `<リポジトリ>/ipad_talk/food_dict.json`(無ければ `~/ipad_talk/food_dict.json`) | 読み置換の辞書。talk_server と同じファイル |
 
 `persona_prompt.txt` を編集すると、AI生成時の口調・キャラクター設定を、コードを触らずに変更できる。
 
 現在の `persona_prompt.txt` は高専祭用の「のこさへん」ばあちゃん(班員作成)。旧版(食堂のおばちゃん)は `persona_prompt_foodhall_backup.txt`。
-声のパラメータ(`VOICE_QUERY_TUNING`: 速度0.76・ピッチ-0.09・抑揚2)も高専祭用に変更済み(旧: 0.97 / -0.04 / 0.88)。
+声のパラメータ(`VOICE_QUERY_TUNING`)は班員の最新版(2026-11-30)に合わせて 速度0.85・ピッチ-0.04・抑揚2(2026-10-30は 0.76 / -0.09 / 2、その前は 0.97 / -0.04 / 0.88)。
 
 ## 発話内容の作られ方
 

@@ -7,6 +7,7 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 # ダッシュボードから地図の作成・停止・リセット・読み込みをボタン操作できるように
 # するため、常時起動しておく「土台」(ESP32・LiDAR・カメラ・ダッシュボード・
@@ -41,6 +42,8 @@ def generate_launch_description():
     use_full_dashboard = LaunchConfiguration("use_full_dashboard")
     use_survey_monitor = LaunchConfiguration("use_survey_monitor")
     use_device_watchdog = LaunchConfiguration("use_device_watchdog")
+    use_head_node = LaunchConfiguration("use_head_node")
+    head_serial_port = LaunchConfiguration("head_serial_port")
     camera_x = LaunchConfiguration("camera_x")
     camera_y = LaunchConfiguration("camera_y")
     camera_z = LaunchConfiguration("camera_z")
@@ -76,6 +79,11 @@ def generate_launch_description():
             # 【2026-11-06】機器監視(docs/device_watchdog.md)。trueのとき、rplidar_nodeとmicro_ros_agentはwatchdogが起動・停止・再起動する
             # (launchは起動しない=二重起動と、launchの管理とのぶつかりを避ける)。falseなら従来どおりlaunchが起動する。
             DeclareLaunchArgument("use_device_watchdog", default_value="true"),
+            # 【2026-12-04】頭(首)と腕のモーター(主Uno)の橋渡し head_serial_node。既定OFF(use_head_node:=true のときだけ起動)。
+            # head_serial_port は /dev/serial/by-id/usb-Arduino_...-if00 か socket://<IP>:<ポート>(既定は空=未接続のまま待機)。docs/head_motor.md
+            # persistent_base_app.launch.py(2台分散のB側)と同じ引数。start_all.sh --head / NOKOSAHEN_HEAD_PORT から渡る。
+            DeclareLaunchArgument("use_head_node", default_value="false"),
+            DeclareLaunchArgument("head_serial_port", default_value=""),
             DeclareLaunchArgument("camera_x", default_value="0.0"),
             DeclareLaunchArgument("camera_y", default_value="0.0"),
             DeclareLaunchArgument("camera_z", default_value="0.15"),
@@ -159,6 +167,16 @@ def generate_launch_description():
                     "esp32.paths": esp32_port,
                 }],
                 condition=IfCondition(use_device_watchdog),
+            ),
+            # 頭・腕(主Uno)。head_serial_node が頭と腕の両方を扱うので、arm_serial_node はここでは起動しない(ポートの取り合いを避ける)。
+            Node(
+                package="nokosahen_core",
+                executable="head_serial_node",
+                name="head_serial_node",
+                output="screen",
+                # 空文字は YAML 解釈で None になるので、文字列型を明示する
+                parameters=[params_file, {"port": ParameterValue(head_serial_port, value_type=str)}],
+                condition=IfCondition(use_head_node),
             ),
         ]
     )

@@ -68,6 +68,16 @@ set -u
 
 echo "$(date): 監視ループ開始(mode=${MODE})" >> "$SUPERVISOR_LOG"
 
+# 【2026-12-04】頭・腕(head_serial_node)の自動起動。環境変数 NOKOSAHEN_HEAD_PORT、または1行のファイル ~/.nokosahen_head_port に、
+# ポート(/dev/serial/by-id/... か socket://IP:ポート。"auto" なら主Unoのby-idを探す)があるときだけ、launchに use_head_node:=true を足す。
+# どちらも無ければ(既定)、これまでと同じ。start_all.sh --head などで EXTRA_LAUNCH_ARGS に use_head_node がすでにあれば、何もしない。
+# systemdの自動起動(boot_start.sh)も festival_start.sh も、このスクリプトを通るので、ここで効く。
+HEAD_SPEC="${NOKOSAHEN_HEAD_PORT:-}"
+if [ -z "$HEAD_SPEC" ] && [ -f "$HOME/.nokosahen_head_port" ]; then
+    HEAD_SPEC="$(head -n 1 "$HOME/.nokosahen_head_port" 2>/dev/null | tr -d '[:space:]')"
+fi
+source "$(dirname "${BASH_SOURCE[0]}")/head_port_resolve.sh"
+
 # 2台目・ラズパイの時計を1台目に揃える(2026-10-09追加)。非ブロッキング・失敗しても本体は止めない。
 # 1台目自身の時計が古い(2026年より前)ときはsync_clocks.sh側が警告のみで同期しない。docs/clock_sync.md
 if [ -f "$HOME/mirs2603_nokosahen/scripts/sync_clocks.sh" ]; then
@@ -77,11 +87,24 @@ fi
 
 while true; do
     START_TIME=$(date +%s)
+    HEAD_ARGS=""
+    if [ -n "$HEAD_SPEC" ] && [[ "${EXTRA_LAUNCH_ARGS:-}" != *use_head_node:=* ]]; then
+        HEAD_PORT_NOW="$HEAD_SPEC"
+        if [ "$HEAD_SPEC" = "auto" ]; then
+            HEAD_PORT_NOW="$(nokosahen_resolve_head_port 2>>"$SUPERVISOR_LOG")" || HEAD_PORT_NOW=""
+        fi
+        if [ -n "$HEAD_PORT_NOW" ]; then
+            HEAD_ARGS="use_head_node:=true head_serial_port:=${HEAD_PORT_NOW}"
+            echo "$(date): 頭・腕ノードを起動します(port=${HEAD_PORT_NOW})" >> "$SUPERVISOR_LOG"
+        else
+            echo "$(date): 頭・腕ノードのポートが決まらないため、頭・腕なしで起動します" >> "$SUPERVISOR_LOG"
+        fi
+    fi
     echo "$(date): persistent_base起動" >> "$SUPERVISOR_LOG"
     ros2 launch nokosahen_bringup persistent_base.launch.py \
         esp32_port:="${ESP32_PORT}" lidar_port:="${LIDAR_PORT}" \
         use_behavior_director:="${USE_BEHAVIOR_DIRECTOR}" \
-        ${EXTRA_LAUNCH_ARGS:-} \
+        ${EXTRA_LAUNCH_ARGS:-} ${HEAD_ARGS} \
         >> "$LOG_FILE" 2>&1 9>&-
     EXIT_CODE=$?
     END_TIME=$(date +%s)

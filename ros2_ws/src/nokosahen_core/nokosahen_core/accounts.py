@@ -283,6 +283,7 @@ class AccountStore:
             self._sig = sig
             problems: List[str] = []
             defs: List[Any] = default_account_definitions()
+            admin_defs: List[Any] = []
             file_perms: List[str] = []
             self.source_path = ""
             if apath is not None and sig[0] is not None:
@@ -296,12 +297,17 @@ class AccountStore:
                         if not isinstance(doc["accounts"], list):
                             raise ValueError("accounts はリストにしてください")
                         defs = doc["accounts"]
+                    if "admin_accounts" in doc and doc["admin_accounts"] is not None:
+                        if not isinstance(doc["admin_accounts"], list):
+                            raise ValueError("admin_accounts はリストにしてください")
+                        admin_defs = doc["admin_accounts"]
                     if isinstance(doc.get("operator_permissions"), list):
                         file_perms = [str(x) for x in doc["operator_permissions"]]
                     self.source_path = str(apath)
                 except Exception as exc:  # noqa: BLE001 - 壊れていたら全アカウント無効(fail safe)
                     problems.append(f"アカウント定義ファイルを読めないため、operatorは全て無効です: {exc}")
                     defs = default_account_definitions()
+                    admin_defs = []
             accounts: Dict[str, Dict[str, Any]] = {}
             for i, d in enumerate(defs):
                 acc, why = self._normalize(d, accounts)
@@ -309,6 +315,16 @@ class AccountStore:
                     problems.append(f"accounts[{i}]: {why}")
                 if acc is not None:
                     accounts[acc["username"]] = acc
+            # 【2026-12-01】管理者(admin)の追加アカウント。`accounts:` に role: admin と書いても昇格しない(従来どおり弾く)。
+            # 管理者にできるのは、別のキー `admin_accounts:` に明示的に書いた名前だけ(誤記・コピペで管理者になるのを防ぐ)。
+            # 壊れたファイルでは defs が既定に戻るので、admin_accounts も読まない(全て無効=fail safe)。
+            if admin_defs:
+                for i, d in enumerate(admin_defs):
+                    acc, why = self._normalize(d, accounts, forced_role=roles.ROLE_ADMIN)
+                    if why:
+                        problems.append(f"admin_accounts[{i}]: {why}")
+                    if acc is not None:
+                        accounts[acc["username"]] = acc
             self._accounts = accounts
             self._file_permissions = file_perms
             perm_file: Optional[List[str]] = None
@@ -327,7 +343,8 @@ class AccountStore:
             self._granted, perm_problems = roles.sanitize_operator_permissions(chosen)
             self.problems = problems + perm_problems
 
-    def _normalize(self, d: Any, existing: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
+    def _normalize(self, d: Any, existing: Dict[str, Any],
+                   forced_role: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], str]:
         if not isinstance(d, dict):
             return None, "定義がマッピングではありません"
         name = d.get("username")
@@ -336,9 +353,16 @@ class AccountStore:
         name = name.strip()
         if len(name) > USERNAME_MAX or any(ord(c) < 32 for c in name):
             return None, "username が長すぎる/制御文字を含みます"
-        role = str(d.get("role", roles.ROLE_OPERATOR))
-        if role != roles.ROLE_OPERATOR:
-            return None, f"{name}: ここで定義できるのは role: operator だけです(admin/viewerは従来のアカウント)"
+        if forced_role is not None:
+            # admin_accounts: 側。role を書くなら admin だけ(省略可)。
+            role = str(d.get("role", forced_role))
+            if role != forced_role:
+                return None, f"{name}: admin_accounts に書けるのは role: admin だけです"
+        else:
+            role = str(d.get("role", roles.ROLE_OPERATOR))
+            # 【2026-12-08】power_operator(ADMIN_ACCOUNT用。TLに近い広さで操作できるが変更は全て一時的)も、ここ(accounts:)で定義できる。admin は書けない(従来どおり)
+            if role not in (roles.ROLE_OPERATOR, roles.ROLE_POWER):
+                return None, f"{name}: ここで定義できるのは role: operator か role: power_operator だけです(admin/viewerは従来のアカウント。管理者の追加は admin_accounts:)"
         if name in existing:
             return None, f"{name}: username が重複しています"
         if name in self._reserved:
@@ -364,6 +388,12 @@ class AccountStore:
         self._reload()
         return isinstance(username, str) and username in self._accounts
 
+    def is_admin_name(self, username: Any) -> bool:
+        """定義ファイルの admin_accounts にある名前か(無効なものも含む)。ログイン回数制限のキーの振り分け用。"""
+        self._reload()
+        acc = self._accounts.get(username) if isinstance(username, str) else None
+        return acc is not None and acc["role"] == roles.ROLE_ADMIN
+
     def role_of(self, account: str) -> str:
         """セッションのアカウント名からロールを決める(サーバー側で毎回決定。クライアント申告は使わない)。
         operatorとして有効に定義されていて、ログイン可能な名前だけがoperator。guestはviewer。
@@ -378,7 +408,11 @@ class AccountStore:
         self._reload()
         acc = self._accounts.get(account)
         if acc is not None:
-            return roles.ROLE_OPERATOR if acc.get("can_login") else roles.ROLE_VIEWER
+            if not acc.get("can_login"):
+                return roles.ROLE_VIEWER
+            if acc.get("role") == roles.ROLE_ADMIN:
+                return roles.ROLE_ADMIN
+            return roles.ROLE_POWER if acc.get("role") == roles.ROLE_POWER else roles.ROLE_OPERATOR
         if account in self._restricted_names:
             return roles.ROLE_RESTRICTED
         if account in self._admin_names:
@@ -455,6 +489,8 @@ class AccountStore:
                 note = ""
             elif acc["placeholder"]:
                 note = "未設定(プレースホルダー)。名前とパスワードを決めるまでログインできません"
+                if acc["role"] == roles.ROLE_ADMIN:
+                    note = "管理者の予約枠(プレースホルダー)。名前とパスワードを決めるまでログインできません"
             elif not acc["hash_ok"]:
                 note = "パスワードハッシュが未設定/不正のためログインできません"
             else:

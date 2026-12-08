@@ -290,6 +290,18 @@ class AnnounceCache:
         except OSError:
             return 0
 
+    def discard(self, text: str) -> bool:
+        """指定した文章のキャッシュ(メモリ+ディスク)を捨てる。何か捨てたらTrue。"""
+        k = self.key(text)
+        with self._lock:
+            had_mem = self._mem.pop(k, None) is not None
+        try:
+            os.remove(self._path(k))
+            had_file = True
+        except OSError:
+            had_file = False
+        return had_mem or had_file
+
     def get(self, text: str, allow_synth: bool = True) -> tuple:
         """(wavバイト列 or None, 出どころ "memory"|"disk"|"synth")。合成に失敗したら例外をそのまま投げる。"""
         k = self.key(text)
@@ -523,6 +535,19 @@ class PrepareWorker:
             while len(self._info) > 64:
                 self._info.popitem(last=False)
         self._wake.set()
+
+    def discard(self, texts: list) -> int:
+        """指定した文章のキャッシュと合成待ち・状態を捨てる(メニュー更新時に古いwavを使わせない)。捨てた件数を返す。"""
+        keys = {self._key(t) for t in texts}
+        with self._lock:
+            self._queue = collections.deque(t for t in self._queue if self._key(t) not in keys)
+            for k in keys:
+                self._info.pop(k, None)
+        n = 0
+        for t in texts:
+            if self.cache.discard(t):
+                n += 1
+        return n
 
     def status(self, texts: list) -> list:
         out = []

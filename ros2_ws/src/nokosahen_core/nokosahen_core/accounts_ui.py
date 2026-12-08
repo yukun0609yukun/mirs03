@@ -38,7 +38,8 @@ ROLE_UI_JS = r"""
       return any.some(function (c) { return got.indexOf(c) >= 0; }) ? null : ADMIN_MSG;
     }
     var caps = capOf(el);
-    if (!caps.length) return ADMIN_MSG;
+    // 【2026-12-08】power_operator(ADMIN_ACCOUNT): 権限の目印(data-cap)が無い操作は無効にしない(サーバー側の403が本体。永続になる操作は理由つきで断られる)
+    if (!caps.length) return who.default_allow ? null : ADMIN_MSG;
     var have = who.permissions || [];
     var missing = caps.filter(function (c) { return have.indexOf(c) < 0; });
     if (!missing.length) return null;
@@ -68,8 +69,13 @@ ROLE_UI_JS = r"""
       else hideBanner();
       return;
     }
-    if (who.role !== "operator") return;
-    showBanner("操作アカウント(" + who.account + "): 許可された操作だけ使えます。ここでの変更は一時的です(プログラムを再起動すると元に戻ります)" +
+    if (who.role !== "operator" && who.role !== "power_operator") return;
+    if (who.role === "power_operator") {
+      showBanner("操作アカウント(" + who.account + "): ほぼすべての操作ができます。ここでの設定の変更は一時的です(電源を落とす・プログラムを再起動すると元に戻ります)。" +
+        "例外: 地図の作成・保存だけは永続的に保存されます。永続になる操作(ピン・走行範囲・動作ルールなど)は使えません" +
+        (n > 0 ? "。現在の一時的な変更: " + n + " 件" : "") + "。", "op");
+      annotatePower();
+    } else showBanner("操作アカウント(" + who.account + "): 許可された操作だけ使えます。ここでの変更は一時的です(プログラムを再起動すると元に戻ります)" +
       (n > 0 ? "。現在の一時的な変更: " + n + " 件" : "") + "。", "op");
     var cards = new Set();
     document.querySelectorAll("button, input, select, textarea").forEach(function (el) {
@@ -99,6 +105,28 @@ ROLE_UI_JS = r"""
           card.insertBefore(note, card.firstChild);
         }
       } else if (note) { note.remove(); }
+    });
+  }
+  // 【2026-12-08】power_operator: 設定を保存する操作のそばに「一時的」を、地図の保存のそばに「永続的」を出す(画面の補助。判定はサーバー側)
+  var TEMP_MSG = "この変更は一時的です(電源を落とす・プログラムを再起動すると元に戻ります)";
+  var MAP_MSG = "地図は永続的に保存されます(電源を落としても残ります)";
+  function annotatePower() {
+    document.querySelectorAll("button").forEach(function (b) {
+      if (b.dataset.nkLocked === "1" || b.closest("#nkRoleBanner") || b.closest("[data-nk-keep]")) return;
+      var isMap = b.id === "mapSaveBtn";
+      if (!isMap && !/保存|適用|反映|設定する|登録|更新|変更/.test(b.textContent || "")) return;
+      var want = isMap ? MAP_MSG : TEMP_MSG;
+      if (b.title !== want) b.title = want;
+      var tag = b.nextElementSibling;
+      if (!(tag && tag.classList && tag.classList.contains("nk-persist-note"))) {
+        tag = document.createElement("span");
+        tag.className = "nk-persist-note";
+        tag.setAttribute("data-nk-keep", "");
+        b.parentNode.insertBefore(tag, b.nextSibling);
+      }
+      tag.style.cssText = "margin-left:6px;font-size:12px;font-weight:700;color:" + (isMap ? "#a12b2b" : "#7a5c00") + ";";
+      var t = isMap ? "永続的に保存されます" : "一時的(電源断で戻る)";
+      if (tag.textContent !== t) tag.textContent = t;
     });
   }
   function schedule() { if (!scheduled) { scheduled = true; (window.requestAnimationFrame || setTimeout)(render); } }
@@ -139,7 +167,7 @@ ROLE_UI_JS = r"""
       showBanner("緊急停止の解除は管理者のみです。管理者に解除を依頼してください。", "op");
     }
   }, true);
-  var obs = new MutationObserver(function () { if (who && who.role === "operator") schedule(); });
+  var obs = new MutationObserver(function () { if (who && (who.role === "operator" || who.role === "power_operator")) schedule(); });
   function start() {
     obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
     refresh();

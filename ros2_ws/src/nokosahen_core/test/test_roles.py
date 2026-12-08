@@ -53,9 +53,9 @@ class RoleTableTest(unittest.TestCase):
     def test_default_operator_is_safe_only(self):
         # 【2026-11-06】+「人の方を向く」スイッチ(ロールの既定)
         self.assertEqual(roles.role_caps(roles.ROLE_OPERATOR), roles.SAFE_FOR_ALL | roles.ROLE_DEFAULT)
-        self.assertEqual(roles.ROLE_DEFAULT, {"behavior.face_switch", "robot.manual_drive", "robot.estop_release", "map.load", "map.initial_pose"})  # 2026-11-06: 手動運転もロール既定
+        self.assertEqual(roles.ROLE_DEFAULT, {"behavior.face_switch", "robot.manual_drive", "robot.estop_release", "map.load", "map.initial_pose", "talk.control"})  # 2026-11-06: 手動運転もロール既定。2026-12-01: iPad対話の操作(talk.control)もoperatorに既定で付与
         self.assertEqual(roles.SAFE_FOR_ALL, {"session.logout", "safe.estop_engage", "safe.goal_cancel",
-                                              "safe.schedule_stop"})
+                                              "safe.schedule_stop", "arm.stop", "head.stop", "talk.stop", "demo.stop"})
 
     def test_tiers_partition(self):
         every = set(roles.CAPABILITIES)

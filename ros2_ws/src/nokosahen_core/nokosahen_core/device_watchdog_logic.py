@@ -37,6 +37,7 @@ DISABLED = "DISABLED"
 
 # 1 tick でこれ以上時計が進んだら「飛び(サスペンド等)」とみなして判定タイマーをやり直す[秒]
 CLOCK_JUMP_SEC = 10.0
+MAX_BACKOFF_EXP = 20  # backoff_delay の指数の上限(2**20 は float に安全)
 
 # Windows(開発PC)には signal.SIGKILL が無いので数値で持つ(実機はLinux: 15, 9)
 SIGTERM = 15
@@ -187,7 +188,8 @@ def backoff_delay(cfg: DeviceConfig, fails: int) -> float:
     """失敗回数に応じた再試行までの待ち時間。0回=0秒、1回=base、2回=2*base、…、上限max。"""
     if fails <= 0:
         return 0.0
-    return min(cfg.backoff_max_sec, cfg.backoff_base_sec * (2 ** (fails - 1)))
+    exp = min(int(fails) - 1, MAX_BACKOFF_EXP)   # 失敗回数が増え続けても float 変換で OverflowError にならない
+    return min(cfg.backoff_max_sec, cfg.backoff_base_sec * (2 ** exp))
 
 
 # --------------------------------------------------------------------------- I/O の窓口

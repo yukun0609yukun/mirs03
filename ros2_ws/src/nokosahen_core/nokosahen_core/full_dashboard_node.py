@@ -18,12 +18,14 @@ from .assets import LOGO_DATA_URI
 from .consumption_log import ConsumptionLog
 from .detection_log import DetectionLog
 from .bgm_proxy import BgmProxy
+from .talk_proxy import TalkProxy, talk_display_url
 from .voice_master_proxy import VoiceMasterProxy
 from .voice_levels_proxy import VoiceLevelsProxy
 from .survey_admin_proxy import SurveyAdminProxy
 from .display_hub import DEFAULT_MODE_FILE as _DISPLAY_MODE_FILE, DisplayHub, LocalDisplayAdmin, build_customer_payload
 from .display_survey import SurveyStore
 from .ocr_admin_proxy import OcrAdminProxy
+from .exhibit_demo import ExhibitDemo, resolve_image_dir as _demo_image_dir
 from .announce_settings import AnnounceSettingsStore
 from .announce_events import AnnounceEventsStore
 from .announce_events_proxy import AnnounceBridgeProxy, AnnounceEventsController
@@ -34,10 +36,13 @@ from .voice_settings_controller import VoiceSettingsController
 from .voice_settings_page import build_voice_settings_html
 from .engagement_log import EngagementLog
 from .utterance_log import UtteranceLogReader
+from .motion_actions import MotionActionsStore
 from .secrets_loader import resolve_password
 from .dashboard_common import (
     DASHBOARD_ODOM_TOPIC,
     AutoSpeedController,
+    ArmController,
+    HeadController,
     BehaviorDirectorControlController,
     BoundaryController,
     CameraPreviewController,
@@ -102,7 +107,7 @@ HTML = """<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>のこさへん - 完成版 総合ダッシュボード</title>
+<title>のこさへん - 管理画面</title>
 <style>
 __NAV_CSS__
 </style>
@@ -133,7 +138,7 @@ __NAV_DRAWER__
         <div class="metrics">
           <div class="metric"><span>混雑度</span><b id="crowdLevel">-</b></div>
           <div class="metric"><span>行動モード</span><b id="mode">-</b><em id="modeJa" class="metric-sub"></em></div>
-          <div class="metric"><span>適用中ルール</span><b id="activeRule">-</b></div>
+          <div class="metric wide"><span>適用中ルール</span><b id="activeRule">-</b></div>
           <div class="metric"><span>発話中</span><b id="audioBusy">-</b></div>
           <div class="metric"><span>手動運転</span><b id="manualOverride">-</b></div>
           <div class="metric"><span>ロボットの位置(odom x,y)</span><b id="odomXY">-</b></div>
@@ -271,7 +276,7 @@ __NAV_DRAWER__
         <!-- 【2026-10-24】手動運転の人避け(既定OFF)。ONで、LiDARが前方0.5 m以内に人を見つけている間は手動運転でも前進しない。docs/manual_person_guard.md -->
         <div class="mpg" id="mpgBlock" data-cap="drive.person_guard" style="margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--line);">
           <div class="card-head" style="margin-bottom:var(--s2);">
-            <label for="mpgToggle" style="display:flex;align-items:center;gap:var(--s2);font-weight:700;cursor:pointer;">
+            <label for="mpgToggle" style="display:flex;align-items:center;gap:var(--s2);font-weight:600;cursor:pointer;">
               <input id="mpgToggle" type="checkbox" role="switch" style="width:18px;height:18px;"> 手動運転で人が近いとき前進を止める
             </label>
             <span id="mpgBadge" class="sbadge sb-mute">-</span>
@@ -408,7 +413,7 @@ __NAV_DRAWER__
         <section class="card" id="voiceMasterBlock" data-cap="voice.master" style="display:none;">
       <div class="card-head"><h2>音声 全体ON/OFF</h2><span id="voiceMasterBadge" class="sbadge sb-mute">-</span></div>
       <p class="card-desc">OFFにすると、発話・AIによる文面生成・BGMがすべて止まります(ヘッダーにも「音声OFF」が出ます)。</p>
-      <div id="voiceMasterState" role="status" style="font-size:22px;font-weight:700;padding:10px 12px;border-radius:8px;margin-bottom:8px;background:#eee;">-</div>
+      <div id="voiceMasterState" role="status" style="font-size:22px;font-weight:600;padding:10px 12px;border-radius:8px;margin-bottom:8px;background:#eee;">-</div>
       <p class="hint" id="voiceMasterDetail" style="margin-top:0;">-</p>
       <div class="btns"><button id="voiceMasterBtn" type="button" class="primary" style="min-height:48px;font-size:16px;">-</button></div>
       <div id="voiceMasterConfirmBar" role="alert" style="display:none;margin-top:8px;padding:8px;border:2px solid #b45309;border-radius:8px;background:#fff7e6;color:#5c2d00;">
@@ -511,6 +516,9 @@ __NAV_DRAWER__
       <span class="set-toc-l">ここへ移動</span>
       <a href="#grpDisplay">頭部ディスプレイ</a>
       <a href="#grpOcr">タブレットOCR</a>
+      <a href="#grpArm">腕(モーター)</a>
+      <a href="#grpHead">頭(首)</a>
+      <a href="#grpTalk">iPad対話</a>
       <a href="#grpRules">動作ルール</a>
       <a href="#grpMaint">メンテナンス</a>
       <a href="#grpAccounts" id="tocAccounts" hidden>アカウントと権限</a>
@@ -518,12 +526,12 @@ __NAV_DRAWER__
     <div class="set-cols">
     <div class="set-col">
     <div class="grp" id="grpDisplay">
-      <div class="grp-head"><h2 class="grp-title">頭部ディスプレイ(iPad)</h2><p class="grp-note">お客さん向け・アンケート・残数入力・OCRテスト(模擬POS)・顔の切り替え。iPadは固定URL <code>/display</code> を開いておくだけで、ここの切り替えに合わせて中身が変わります。</p></div>
+      <div class="grp-head"><h2 class="grp-title">頭部ディスプレイ(iPad)</h2><p class="grp-note">お客さん向け・アンケート・残数入力・OCRテスト(模擬POS)・顔・iPad対話の切り替え(iPadが複数あるときは、1台目・2台目ごとの指定もできます)。iPadは固定URL <code>/display</code> を開いておくだけで、ここの切り替えに合わせて中身が変わります。</p></div>
       <div class="grp-grid">
         <section class="card" id="surveyBlock" data-cap="display.survey_mode" style="display:none;">
       <details class="cf" id="surveyFold" open>
       <summary class="card-head cf-sum"><h2>アンケート(頭部ディスプレイ)</h2><span id="surveyBadge" class="sbadge sb-mute">-</span><span class="cf-note" id="surveyNote"></span></summary>
-      <p class="card-desc">頭部のiPadを「お客さん向け」「アンケート」「残数入力」「OCRテスト」「顔」に切り替えます。回答中はロボットが停止し、その間は切り替えできません。</p>
+      <p class="card-desc">頭部のiPadを「お客さん向け」「アンケート」「残数入力」「OCRテスト」「顔」「iPad対話」に切り替えます(ここは全体の表示。端末ごとに変えるときは下の「表示端末」)。回答中はロボットが停止し、その間は切り替えできません。</p>
       <div class="metrics kv">
         <div class="metric"><span>いまの表示</span><b id="surveyMode">-</b></div>
         <div class="metric"><span>回答件数</span><b id="surveyCount">-</b></div>
@@ -532,13 +540,14 @@ __NAV_DRAWER__
         <div class="metric"><span>最終の操作</span><b id="surveyLast">-</b></div>
         <div class="metric"><span>実験条件</span><b id="surveyCond">-</b></div>
       </div>
-      <p class="hint" id="surveyErr" style="color:var(--bad);font-weight:700;" hidden></p>
+      <p class="hint" id="surveyErr" style="color:var(--bad);font-weight:600;" hidden></p>
       <div class="btns">
         <button id="surveyToSurveyBtn" type="button" data-mode="survey">アンケートを表示</button>
         <button id="surveyToCustomerBtn" type="button" data-mode="customer">お客さん向けに戻す</button>
         <button id="surveyToInvBtn" type="button" data-mode="inventory">残数入力を表示</button>
         <button id="surveyToOcrBtn" type="button" data-mode="ocrtest">OCRテスト(模擬POS)</button>
         <button id="surveyToFaceBtn" type="button" data-mode="face">顔を表示</button>
+        <button id="surveyToTalkBtn" type="button" data-mode="talk">iPad対話を表示</button>
         <button id="surveyAutoBtn" type="button" title="普段は顔を出し、人が近づいたときだけアンケートにします">自動切替(顔⇄アンケート): -</button>
         <a id="surveyCsvLink" class="linkbtn" href="/api/survey/responses.csv" download>回答CSVをダウンロード</a>
       </div>
@@ -547,7 +556,7 @@ __NAV_DRAWER__
         <button id="surveyConfirmYes" type="button" class="primary">切り替える</button>
         <button id="surveyConfirmNo" type="button">やめる</button>
       </div>
-      <p class="hint" id="surveyHint">iPadの表示は約1秒で切り替わります。回答中は切り替えできません(旧方式のラズパイ表示のときは、数秒暗くなって切り替わり、回答中でも切り替わります)。<span id="surveyIpad"></span></p>
+      <p class="hint" id="surveyHint">iPadの表示は約1秒で切り替わります。回答中は切り替えできません。<span id="surveyIpad"></span></p>
       <!-- 【2026-10-09追加】模擬POS(OCRテスト)の数字変更。ラズパイのOCRテスト画面の数字を、ランダム化・元に戻す・指定できる。
            OCRテストモードでないときは無効。押すと確認なしで即実行(テスト用)。docs/ocr_test_admin.md -->
       <style>.ocrm-sub{margin-top:14px;}.ocrm-sub h3{margin:0 0 6px;font-size:14px;}.ocrm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:6px 10px;margin:8px 0;}.ocrm-grid label{display:flex;flex-direction:column;gap:2px;font-size:13px;}.ocrm-grid input{width:100%;font-size:16px;padding:6px;box-sizing:border-box;}</style>
@@ -573,6 +582,18 @@ __NAV_DRAWER__
       </details>
       </details>
     </section>
+        <!-- 【2026-12-01追加】表示端末(/display に来たiPad。来た順に1台目・2台目…)ごとの表示モードと名前。「全体に合わせる」(既定)なら上のカードの表示に従う。
+             API: GET/POST /api/display/devices(権限 display.survey_mode。表示切替と同じ)。docs/ipad_display.md -->
+        <section class="card" id="devBlock" data-cap="display.survey_mode" style="display:none;">
+          <details class="cf" id="devFold" open>
+          <summary class="card-head cf-sum"><h2>表示端末(iPadごとの表示)</h2><span id="devBadge" class="sbadge sb-mute">-</span><span class="cf-note" id="devNote"></span></summary>
+          <p class="card-desc">/display を開いているiPadが、来た順に「1台目」「2台目」…と並びます。端末ごとに表示を指定できます(「全体に合わせる」なら、上の「アンケート(頭部ディスプレイ)」の表示に従います)。名前(例: 入口)は任意です。</p>
+          <style>.dv-row{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.6fr) minmax(0,1.4fr) auto;gap:6px 10px;align-items:center;margin:8px 0;padding:8px;border:1px solid var(--line,#d9e2dd);border-radius:8px;}.dv-row.dv-stale{opacity:.55;}.dv-row .dv-no{font-weight:700;}.dv-row .dv-info{grid-column:1 / -1;font-size:13px;color:var(--mute,#5b6b64);}.dv-row input,.dv-row select{width:100%;font-size:16px;padding:6px;box-sizing:border-box;}.dv-name{display:flex;gap:6px;align-items:center;}@media (max-width:720px){.dv-row{grid-template-columns:minmax(0,1fr);}}</style>
+          <div id="devList"></div>
+          <p class="hint" id="devHint" role="status" aria-live="polite">&nbsp;</p>
+          <p class="hint">最大8台まで覚えます(超えたときは、いちばん長く来ていない端末から外れます)。5分以上来ていない端末は薄く表示され、「削除」で一覧から外せます。端末の番号・名前・指定は、ロボットを再起動しても残ります。</p>
+          </details>
+        </section>
         <!-- 【2026-10-27追加】メニュー編集(追加・名前の変更・削除・初期食数)。iPadの残数入力の「メニュー編集」と同じ操作(DisplayHub.edit_menu)。docs/ipad_display.md -->
         <section class="card" id="menuEditBlock" data-cap="display.menu_edit" style="display:none;">
           <details class="cf" id="menuFold" open>
@@ -598,7 +619,25 @@ __NAV_DRAWER__
     <div class="grp" id="grpOcr">
       <div class="grp-head"><h2 class="grp-title">タブレットOCR(読み取り)</h2><p class="grp-note">決済横のタブレットの数字を読み取る機能の状態と画質。</p></div>
       <div class="grp-grid">
-        <style>.ocr-prof{font-size:26px;font-weight:800;margin:4px 0 8px;}.ocr-tbl{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px;}.ocr-tbl th,.ocr-tbl td{border-bottom:1px solid var(--line,#d9e2dd);padding:4px 6px;text-align:left;}.ocr-tbl td.n{text-align:right;font-variant-numeric:tabular-nums;}</style>
+        <style>.ocr-prof{font-size:26px;font-weight:600;margin:4px 0 8px;}.ocr-tbl{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px;}.ocr-tbl th,.ocr-tbl td{border-bottom:1px solid var(--line,#d9e2dd);padding:4px 6px;text-align:left;}.ocr-tbl td.n{text-align:right;font-variant-numeric:tabular-nums;}</style>
+    <!-- 【2026-12-01追加】展示デモ(OCR画像だけを、ログインなしで見られる公開ページ /demo)。既定は停止。起動したあいだだけ有効。状態は /api/exhibit_demo。
+         目印(data-cap): 起動・分数=demo.control(付与可能)、停止=demo.stop(止める方向なので誰でも)。実装は exhibit_demo.py -->
+    <section class="card" id="exhibitDemoCard">
+      <style>.ed-url{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s2);}.ed-url input[type=text]{flex:1 1 220px;min-width:0;}.ed-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s2);}.ed-row input[type=number]{width:84px;}.ed-off{color:var(--mute);}</style>
+      <div class="card-head"><h2>展示デモ(OCR画像)</h2><span id="edBadge" class="sbadge sb-mute">-</span></div>
+      <p class="card-desc">OCRで読み取っているタブレットの画像を表示するだけの公開ページです。起動している間だけ、ログインなしで見られます(同じネットワークの誰でも)。管理画面やほかの情報は見られません。再起動すると停止に戻ります。</p>
+      <div class="metrics">
+        <div class="metric"><span>状態</span><b id="edState">-</b></div>
+        <div class="metric"><span>最後に起動した時刻</span><b id="edLastOn">-</b></div>
+        <div class="metric"><span>自動で止まるまで</span><b id="edRemain">-</b></div>
+        <div class="metric"><span>画像の枚数</span><b id="edCount">-</b></div>
+        <div class="metric wide"><span>最新の画像の時刻</span><b id="edLatest">-</b></div>
+      </div>
+      <div class="ed-url"><input id="edUrl" type="text" readonly aria-label="展示デモのURL" /><button id="edCopyBtn" type="button">コピー</button><a id="edLink" href="/demo" target="_blank" rel="noopener">新しいタブで開く</a></div>
+      <div class="ed-row" data-cap="demo.control"><label for="edAutoOff">自動で止める(分。0=自動では止めない)</label><input id="edAutoOff" type="number" min="0" max="1440" step="1" value="0" /></div>
+      <div class="btns"><button id="edStartBtn" type="button" class="primary" data-cap="demo.control">起動する</button><button id="edStopBtn" type="button" data-cap="demo.stop">停止する</button></div>
+      <p class="hint" id="edHint" role="status" aria-live="polite">-</p>
+    </section>
     <section class="card" id="ocrBlock" style="display:none;">
       <details class="cf" id="ocrFold" open>
       <summary class="card-head cf-sum"><h2>タブレットOCR(読み取り)</h2><span id="ocrBadge" class="sbadge sb-mute">-</span><span class="cf-note" id="ocrNote"></span></summary>
@@ -612,7 +651,7 @@ __NAV_DRAWER__
         <div class="metric"><span>ROI</span><b id="ocrRoi">-</b></div>
         <div class="metric"><span>最終更新</span><b id="ocrAge">-</b></div>
       </div>
-      <p class="hint" id="ocrErr" style="color:var(--bad);font-weight:700;" hidden></p>
+      <p class="hint" id="ocrErr" style="color:var(--bad);font-weight:600;" hidden></p>
       <div class="btns">
         <button id="ocrToDemoBtn" type="button" data-profile="demo">デモ(滑らか)</button>
         <button id="ocrToProdBtn" type="button" data-profile="production">本番(最高画質)</button>
@@ -683,6 +722,204 @@ __NAV_DRAWER__
             <button id="wiggleOffBtn" type="button">OFF</button>
           </div>
           <p class="hint" id="wiggleHint">-</p>
+        </section>
+      </div>
+    </div>
+    <div class="grp" id="grpArm">
+      <div class="grp-head"><h2 class="grp-title">腕(モーター)</h2><p class="grp-note">左右の腕の往復・交互・速度・向き反転・ジョグ。止めるボタンはいつでも押せます。</p></div>
+      <div class="grp-grid">
+        <section class="card" id="armCard">
+          <style>#armStopBtn{width:100%;min-height:52px;font-size:18px;font-weight:600;border:0;background:var(--stop);color:#fff;}#armStopBtn:hover:not(:disabled){background:#8a2424;}#armStopBtn:disabled{opacity:.5;cursor:default;}.arm-stop-all{margin-top:var(--s3);}.arm-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s2);}.arm-row label{font-size:13px;color:var(--mute);}.arm-row input[type=number]{width:96px;}.arm-cols{display:grid;grid-template-columns:1fr 1fr;gap:var(--s3);margin-top:var(--s3);}@media (max-width:720px){.arm-cols{grid-template-columns:1fr;}}.arm-col{border:1px solid var(--line);border-radius:8px;padding:var(--s3);min-width:0;}.arm-col h3{margin:0 0 var(--s2);font-size:15px;font-weight:600;}.arm-col.off{opacity:.6;}.arm-stop-side{border-color:var(--stop);color:var(--stop);}.arm-mech{margin-top:var(--s3);}.arm-mech summary{cursor:pointer;font-size:13px;color:var(--mute);}.arm-jog{touch-action:none;user-select:none;-webkit-user-select:none;min-width:72px;font-size:18px;}.arm-jog.held{background:var(--brand-soft);border-color:#9bb8ac;}#armModeBounceBtn[aria-pressed=true],#armModeMechBtn[aria-pressed=true]{background:var(--brand2);border-color:var(--brand2);color:#fff;}</style>
+          <div class="card-head"><h2>腕(モーター)</h2><span id="armBadge" class="sbadge sb-mute">-</span></div>
+          <p class="card-desc">腕のモーター(左右)を操作します。動かす前に、周囲に人や物がないことを確認してください。</p>
+          <div class="metrics">
+            <div class="metric" id="armConnBox"><span>接続</span><b id="armConn">-</b></div>
+            <div class="metric"><span>モード</span><b id="armMode">-</b></div>
+            <div class="metric"><span>実行中</span><b id="armRun">-</b></div>
+            <div class="metric"><span>交互のサイクル数</span><b id="armAltCycles">-</b></div>
+            <div class="metric" id="armErrBox"><span>エラー</span><b id="armErr">-</b></div>
+            <div class="metric wide"><span>最終応答</span><b id="armLastResp">-</b></div>
+          </div>
+          <div class="arm-cols">
+            <div class="arm-col" id="armColL">
+              <h3>左</h3>
+              <div class="metrics">
+                <div class="metric" id="armStateBoxL"><span>状態</span><b id="armStateL">-</b></div>
+                <div class="metric"><span>向き</span><b id="armDirL">-</b></div>
+                <div class="metric"><span>HOMEスイッチ</span><b id="armHomeSwL">-</b></div>
+                <div class="metric"><span>FARスイッチ</span><b id="armFarSwL">-</b></div>
+                <div class="metric"><span>PWM</span><b id="armPwmNowL">-</b></div>
+                <div class="metric"><span>反転回数</span><b id="armBouncesL">-</b></div>
+                <div class="metric wide" id="armErrBoxL"><span>エラー</span><b id="armErrL">-</b></div>
+              </div>
+              <div data-cap="arm.control" id="armCtlL">
+                <div class="arm-row">
+                  <label for="armPwmL">速度(0〜255)</label>
+                  <input id="armPwmL" type="number" min="0" max="255" step="1" value="20" />
+                  <button id="armSpeedBtnL" type="button">設定</button>
+                </div>
+                <div class="arm-row">
+                  <label><input id="armDirInvL" type="checkbox" /> 向き反転</label>
+                </div>
+                <div class="arm-row">
+                  <span class="card-desc" style="margin:0;">ジョグ</span>
+                  <button id="armJogMinusBtnL" type="button" class="arm-jog" aria-label="左をマイナス方向へジョグ">&minus;</button>
+                  <button id="armJogPlusBtnL" type="button" class="arm-jog" aria-label="左をプラス方向へジョグ">+</button>
+                </div>
+                <div class="btns"><button id="armStartBtnL" type="button" class="primary">往復をはじめる</button></div>
+              </div>
+              <div class="btns" data-cap="arm.stop"><button id="armStopBtnL" type="button" class="arm-stop-side">止める</button></div>
+            </div>
+            <div class="arm-col" id="armColR">
+              <h3>右</h3>
+              <div class="metrics">
+                <div class="metric" id="armStateBoxR"><span>状態</span><b id="armStateR">-</b></div>
+                <div class="metric"><span>向き</span><b id="armDirR">-</b></div>
+                <div class="metric"><span>HOMEスイッチ</span><b id="armHomeSwR">-</b></div>
+                <div class="metric"><span>FARスイッチ</span><b id="armFarSwR">-</b></div>
+                <div class="metric"><span>PWM</span><b id="armPwmNowR">-</b></div>
+                <div class="metric"><span>反転回数</span><b id="armBouncesR">-</b></div>
+                <div class="metric wide" id="armErrBoxR"><span>エラー</span><b id="armErrR">-</b></div>
+              </div>
+              <p class="hint" id="armSideHintR" hidden>Unoのファームが古い(右に未対応)</p>
+              <div data-cap="arm.control" id="armCtlR">
+                <div class="arm-row">
+                  <label for="armPwmR">速度(0〜255)</label>
+                  <input id="armPwmR" type="number" min="0" max="255" step="1" value="20" />
+                  <button id="armSpeedBtnR" type="button">設定</button>
+                </div>
+                <div class="arm-row">
+                  <label><input id="armDirInvR" type="checkbox" /> 向き反転</label>
+                </div>
+                <div class="arm-row">
+                  <span class="card-desc" style="margin:0;">ジョグ</span>
+                  <button id="armJogMinusBtnR" type="button" class="arm-jog" aria-label="右をマイナス方向へジョグ">&minus;</button>
+                  <button id="armJogPlusBtnR" type="button" class="arm-jog" aria-label="右をプラス方向へジョグ">+</button>
+                </div>
+                <div class="btns"><button id="armStartBtnR" type="button" class="primary">往復をはじめる</button></div>
+              </div>
+              <div class="btns" data-cap="arm.stop"><button id="armStopBtnR" type="button" class="arm-stop-side">止める</button></div>
+            </div>
+          </div>
+          <div class="btns arm-stop-all" data-cap="arm.stop"><button id="armStopBtn" type="button">全部止める</button></div>
+          <div data-cap="arm.control" id="armCtl">
+            <div class="btns">
+              <button id="armAltBtn" type="button" class="primary">左右交互 はじめる</button>
+            </div>
+            <div class="arm-row">
+              <label for="armAltPause">交互の一時停止(ms)</label>
+              <input id="armAltPause" type="number" min="0" max="5000" step="1" value="0" />
+              <button id="armAltPauseBtn" type="button">設定</button>
+            </div>
+            <div class="arm-row">
+              <button id="armSaveBtn" type="button">設定を保存</button>
+              <button id="armLoadBtn" type="button">保存した設定へ戻す</button>
+              <button id="armDefaultsBtn" type="button">既定へ戻す</button>
+            </div>
+            <details class="arm-mech">
+              <summary>左の原点出し・角度(エンコーダー)</summary>
+              <div class="arm-row">
+                <span class="card-desc" style="margin:0;">モード</span>
+                <button id="armModeBounceBtn" type="button" aria-pressed="false">往復</button>
+                <button id="armModeMechBtn" type="button" aria-pressed="false">原点出し+角度</button>
+                <button id="armHomeBtn" type="button">原点出し</button>
+              </div>
+              <div class="arm-row">
+                <span class="card-desc" style="margin:0;">角度</span><b id="armAngle">-</b>
+              </div>
+              <div class="arm-row">
+                <label for="armDeg">角度(度)</label>
+                <input id="armDeg" type="number" min="0" max="360" step="any" value="0" />
+                <button id="armGotoBtn" type="button">この角度へ</button>
+              </div>
+            </details>
+          </div>
+          <p class="hint" id="armHint" role="status" aria-live="polite">-</p>
+        </section>
+      </div>
+    </div>
+    <div class="grp" id="grpHead">
+      <div class="grp-head"><h2 class="grp-title">頭(首)</h2><p class="grp-note">あいさつ(一連の動き)と、首の左右・お辞儀・のけぞり。止めるボタンはいつでも押せます。</p></div>
+      <div class="grp-grid">
+        <section class="card" id="headCard">
+          <style>#headStopBtn{width:100%;min-height:52px;font-size:18px;font-weight:600;border:0;background:var(--stop);color:#fff;}#headStopBtn:hover:not(:disabled){background:#8a2424;}#headStopBtn:disabled{opacity:.5;cursor:default;}.head-stop{margin-top:var(--s3);}.head-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s2);}.head-row .head-act{min-width:112px;}.head-row label{font-size:13px;color:var(--mute);}.head-row input[type=number]{width:84px;}.ico{width:18px;height:18px;margin-right:6px;vertical-align:-3px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}.head-warn{margin:var(--s2) 0 0;color:var(--bad);font-weight:600;}.head-pwm{margin-top:var(--s3);padding-top:var(--s2);border-top:1px solid var(--line, #d8d8d8);}.head-sub{margin:0;font-size:14px;font-weight:600;}.head-row input.pwm-in{width:84px;}</style>
+          <div class="card-head"><h2>頭(首)</h2><span id="headBadge" class="sbadge sb-mute">-</span></div>
+          <p class="card-desc">頭のモーターを操作します。動かす前に、周囲に人や物がないことを確認してください。「左右を見てお辞儀」は、お辞儀の向きがのけぞりの端、左右が中心にあるときに始めます。</p>
+          <div class="metrics">
+            <div class="metric" id="headConnBox"><span>接続</span><b id="headConn">-</b></div>
+            <div class="metric" id="headGreetBox"><span>あいさつ</span><b id="headGreet">-</b></div>
+            <div class="metric"><span>お辞儀の向き(A)</span><b id="headAState">-</b></div>
+            <div class="metric"><span>左右(B)</span><b id="headBState">-</b></div>
+            <div class="metric"><span>のけぞりの速度(A、PWM)</span><b id="headAPwm">-</b></div>
+            <div class="metric"><span>お辞儀の速度(A、PWM)</span><b id="headAPwmR">-</b></div>
+            <div class="metric"><span>左右の速度(B、PWM)</span><b id="headBPwm">-</b></div>
+            <div class="metric wide"><span>直近のできごと</span><b id="headEvent">-</b></div>
+          </div>
+          <p class="head-warn" id="headPwmNote" role="status" aria-live="polite" hidden></p>
+          <div class="btns head-stop" data-cap="head.stop"><button id="headStopBtn" type="button">止める</button></div>
+          <div data-cap="head.control" id="headCtl">
+            <div class="btns"><button id="headGreetBtn" type="button" class="primary"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6" r="3"/><path d="M12 9v5M7 21l5-7 5 7"/><path d="M4 12h3M17 12h3"/></svg>左右を見てお辞儀</button></div>
+            <div class="head-row"><button id="headBowOnlyBtn" type="button" class="head-act"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6" r="3"/><path d="M9 9l6 4M15 13l-2 8M15 13l6 2"/></svg>お辞儀だけ</button><button id="headLookBtn" type="button" class="head-act"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></svg>左右を見回すだけ</button></div>
+            <div class="head-row"><button id="headLeftBtn" type="button" class="head-act">左を向く</button><label for="headLeftSec">秒</label><input id="headLeftSec" type="number" min="0.1" max="5" step="0.1" value="1.0" /><label for="headLeftPwm">この動きだけのPWM(任意)</label><input id="headLeftPwm" class="pwm-in" type="number" min="1" max="100" step="1" placeholder="設定値" /></div>
+            <div class="head-row"><button id="headRightBtn" type="button" class="head-act">右を向く</button><label for="headRightSec">秒</label><input id="headRightSec" type="number" min="0.1" max="5" step="0.1" value="1.0" /><label for="headRightPwm">この動きだけのPWM(任意)</label><input id="headRightPwm" class="pwm-in" type="number" min="1" max="100" step="1" placeholder="設定値" /></div>
+            <div class="head-row"><button id="headBowBtn" type="button" class="head-act">お辞儀</button><label for="headBowSec">秒</label><input id="headBowSec" type="number" min="0.1" max="5" step="0.1" value="1.0" /><label for="headBowPwm">この動きだけのPWM(任意)</label><input id="headBowPwm" class="pwm-in" type="number" min="1" max="100" step="1" placeholder="設定値" /></div>
+            <div class="head-row"><button id="headBackBtn" type="button" class="head-act">のけぞる</button><label for="headBackSec">秒</label><input id="headBackSec" type="number" min="0.1" max="5" step="0.1" value="1.0" /><label for="headBackPwm">この動きだけのPWM(任意)</label><input id="headBackPwm" class="pwm-in" type="number" min="1" max="100" step="1" placeholder="設定値" /></div>
+            <div class="head-pwm" id="headPwmBox">
+              <h3 class="head-sub">テスト用の速度(PWM)</h3>
+              <p class="hint">上の4つの動きの横の「この動きだけのPWM(任意)」に数字を入れると、その1回の動きだけ、その速さで動きます。終わると、設定された速さのままです(自動で既定に戻す対象でもありません)。空欄なら、設定された速さで動きます。</p>
+              <p class="hint">頭A は、のけぞる向き(A の FT)とお辞儀の向き(A の RT)で、別々の速さにできます(重力に逆らう向きと、倒れる向きで、必要な速さが違うため)。左右(B)は速さが1つです。テストのためだけに変えます。効くのは、上の「左を向く」「右を向く」「お辞儀」「のけぞる」の動きだけです。「左右を見てお辞儀」「お辞儀だけ」「左右を見回すだけ」は、ロボット本体が決めた速さで動くので、変わりません。動いている間は変えられません。</p>
+              <p class="hint">速度を上げると、端(機構のリミット)に当たったときの衝撃が強くなります。速度を上げたときは、短い秒数(0.5秒)から、周囲を空けて、試してください。設定は一時的で、<span id="headPwmRevertSec">5分</span>の間、速度の設定も動かす操作もなければ、既定(のけぞり=40、お辞儀=20、左右=35)に戻ります。ロボットの再起動でも戻ります。</p>
+              <div class="head-row"><label for="headAFwdPwmIn">のけぞり(後ろに倒れる向き)</label><input id="headAFwdPwmIn" class="pwm-in" type="number" min="1" max="100" step="1" value="40" /><button id="headAFwdPwmSet" type="button" class="head-act">設定する</button></div>
+              <div class="head-row"><label for="headARevPwmIn">お辞儀(前に倒れる向き)</label><input id="headARevPwmIn" class="pwm-in" type="number" min="1" max="100" step="1" value="20" /><button id="headARevPwmSet" type="button" class="head-act">設定する</button></div>
+              <div class="head-row"><label for="headBPwmIn">左右(B)</label><input id="headBPwmIn" class="pwm-in" type="number" min="1" max="100" step="1" value="35" /><button id="headBPwmSet" type="button" class="head-act">設定する</button></div>
+              <div class="head-row"><button id="headPwmResetBtn" type="button" class="head-act">すべて既定に戻す</button><span class="hint" id="headPwmMaxText">入力できるのは 1〜100(上限 100)</span></div>
+            </div>
+          </div>
+          <p class="hint" id="headHint" role="status" aria-live="polite">-</p>
+        </section>
+        <section class="card" id="motionActCard">
+          <style>.ma-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s2);}.ma-row label{display:flex;align-items:center;gap:var(--s2);}</style>
+          <div class="card-head"><h2>腕ふり・呼びかけ時の頭の動き</h2><span id="maBadge" class="sbadge sb-mute">-</span></div>
+          <p class="card-desc">ロボットが動いているときの腕ふりと、人に呼びかけるときの頭の動きを選びます。どれも初期値は「しない」です。ここでの設定は、自動運転(ビヘイビア)も同じ値を使い、再起動しても残ります。</p>
+          <div data-cap="arm.control" id="maArmCtl">
+            <div class="ma-row"><label><input id="maSwingStraight" type="checkbox" /> 直進中に、腕を振る</label></div>
+            <div class="ma-row"><label><input id="maSwingTurn" type="checkbox" /> 旋回中も、腕を振る</label></div>
+            <p class="hint">腕は左右ずらして交互に振ります。「旋回中も」は、直進中の腕ふりが入っているときだけ効きます(切れていると、旋回中は腕を止めます)。止まったとき・緊急停止中は腕を止めます。</p>
+          </div>
+          <div data-cap="head.control" id="maHeadCtl">
+            <div class="ma-row"><label for="maHeadAction">呼びかけるときの頭の動き</label><select id="maHeadAction"><option value="none">動かさない</option><option value="greet">左右を見てお辞儀</option><option value="bow">お辞儀だけ</option><option value="look">左右を見回すだけ</option></select></div>
+            <p class="hint">人がいるときに呼びかける、そのときだけ1回動かします。緊急停止中・手動で動かしているときは動かしません。</p>
+          </div>
+          <p class="hint" id="maHint" role="status" aria-live="polite">-</p>
+        </section>
+      </div>
+    </div>
+    <div class="grp" id="grpTalk">
+      <div class="grp-head"><h2 class="grp-title">iPad対話</h2><p class="grp-note">2台目で動く、iPadの対話サービス(気分ボタン・マイク)の状態を見て、止めたり受付を切り替えたりします。</p></div>
+      <div class="grp-grid">
+        <section class="card" id="talkCard">
+          <style>#talkStopBtn{width:100%;min-height:52px;font-size:18px;font-weight:600;border:0;background:var(--stop);color:#fff;}#talkStopBtn:hover:not(:disabled){background:#8a2424;}#talkStopBtn:disabled{opacity:.5;cursor:default;}.talk-stop{margin-top:var(--s3);}.talk-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s2);}.talk-link{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin-top:var(--s2);}.talk-link span{min-width:150px;font-size:13px;color:var(--mute);}.talk-link input{flex:1 1 220px;min-width:0;}</style>
+          <div class="card-head"><h2>iPad対話</h2><span id="talkBadge" class="sbadge sb-mute">-</span></div>
+          <p class="card-desc">iPadで気分を選んだり話しかけたりすると、2台目が返事を作ってロボットのスピーカーで話します。ここでは、いま話している内容を止める、テスト発話、受付の停止と再開ができます。受付を停止しても、iPadのページは見えます(押しても反応しません)。</p>
+          <div class="metrics">
+            <div class="metric" id="talkRunBox"><span>サーバー</span><b id="talkRun">-</b></div>
+            <div class="metric" id="talkAcceptBox"><span>受付</span><b id="talkAccept">-</b></div>
+            <div class="metric" id="talkBridgeBox"><span>音声(voice_bridge)</span><b id="talkBridge">-</b></div>
+            <div class="metric" id="talkOllamaBox"><span>文章生成(Ollama)</span><b id="talkOllama">-</b></div>
+            <div class="metric"><span>モデル</span><b id="talkModel">-</b></div>
+            <div class="metric"><span>メニューの日付</span><b id="talkMenu">-</b></div>
+            <div class="metric" id="talkSyncBox"><span>本体メニュー・残数の同期</span><b id="talkSync">-</b></div>
+            <div class="metric wide"><span>最終確認</span><b id="talkChecked">-</b></div>
+          </div>
+          <div class="btns talk-stop" data-cap="talk.stop"><button id="talkStopBtn" type="button">しゃべっている内容を止める</button></div>
+          <div data-cap="talk.control" id="talkCtl">
+            <div class="talk-row">
+              <button id="talkTestBtn" type="button">テスト発話</button>
+              <button id="talkAcceptBtn" type="button" role="switch" aria-checked="true">受付を停止する</button>
+            </div>
+          </div>
+          <div id="talkLinks"></div>
+          <p class="hint" id="talkHint" role="status" aria-live="polite">-</p>
         </section>
       </div>
     </div>
@@ -891,7 +1128,7 @@ __NAV_JS__
     if (!banner) {
       banner = document.createElement("div");
       banner.id = "estopWarning";
-      banner.style.cssText = "background:#a32d2d;color:#fff;padding:8px 10px;font-size:13px;font-weight:700;text-align:center;";
+      banner.style.cssText = "background:#a32d2d;color:#fff;padding:8px 10px;font-size:13px;font-weight:600;text-align:center;";
       document.body.insertBefore(banner, document.body.firstChild);
     }
     banner.textContent = message;
@@ -2123,7 +2360,7 @@ __NAV_JS__
     last: document.getElementById("surveyLast"), cond: document.getElementById("surveyCond"),
     err: document.getElementById("surveyErr"), hint: document.getElementById("surveyHint"),
     toSurvey: document.getElementById("surveyToSurveyBtn"), toCustomer: document.getElementById("surveyToCustomerBtn"), toOcr: document.getElementById("surveyToOcrBtn"),
-    toInv: document.getElementById("surveyToInvBtn"), toFace: document.getElementById("surveyToFaceBtn"), auto: document.getElementById("surveyAutoBtn"), ipad: document.getElementById("surveyIpad"),
+    toInv: document.getElementById("surveyToInvBtn"), toFace: document.getElementById("surveyToFaceBtn"), toTalk: document.getElementById("surveyToTalkBtn"), auto: document.getElementById("surveyAutoBtn"), ipad: document.getElementById("surveyIpad"),
     confirm: document.getElementById("surveyConfirm"), confirmText: document.getElementById("surveyConfirmText"),
     yes: document.getElementById("surveyConfirmYes"), no: document.getElementById("surveyConfirmNo"),
   };
@@ -2175,8 +2412,8 @@ __NAV_JS__
     } catch (e) { d = { ok: false, message: "失敗: 通信エラー(サーバーに接続できません)" }; }
     if (!d || !d.ok) { tx.fail(); ocrmEls.hint.textContent = (d && d.message) || "変更できませんでした"; return; }
     const seq = d.state && d.state.ocr_mock && d.state.ocr_mock.seq;
-    if (typeof seq !== "number") { tx.fail(); ocrmEls.hint.textContent = "送りましたが、届いたか確認できません(ラズパイが番号を返しませんでした)"; return; }
-    ocrmEls.hint.textContent = "ラズパイへ送りました。模擬画面への反映を確認しています…";
+    if (typeof seq !== "number") { tx.fail(); ocrmEls.hint.textContent = "送りましたが、届いたか確認できません(表示側が番号を返しませんでした)"; return; }
+    ocrmEls.hint.textContent = "表示へ送りました。模擬画面への反映を確認しています…";
     const shownText = (m) => m.shown_values.join("/");
     if (expect) {
       const r = await tx.verify({
@@ -2185,13 +2422,13 @@ __NAV_JS__
       });
       if (r.state === "ok") ocrmEls.hint.textContent = "模擬画面に反映されました(表示: " + shownText(r.server) + ")";
       else if (r.state === "mismatch") ocrmEls.hint.textContent = "模擬画面の表示が指定と違います(表示: " + shownText(r.server) + ")。画面上で書き換えられた可能性があります";
-      else ocrmEls.hint.textContent = "反映が確認できません(模擬画面を開いていますか?iPad(旧方式はラズパイ)の表示が止まっている可能性があります)";
+      else ocrmEls.hint.textContent = "反映が確認できません(模擬画面を開いていますか?iPadの表示が止まっている可能性があります)";
     } else {
       let m = null;
       for (const w of OCRM_DELAYS) { await new Promise((r) => setTimeout(r, w)); m = await ocrmLoad(seq); if (m) break; }
       if (m) ocrmEls.ins.forEach((el, k) => NKField.set(el, String(m.shown_values[k]), { force: true }));   // 実際の表示を入力欄に写す
       tx.done();
-      ocrmEls.hint.textContent = m ? "模擬画面に反映されました(" + okText + "。表示: " + shownText(m) + ")" : "反映が確認できません(模擬画面を開いていますか?iPad(旧方式はラズパイ)の表示が止まっている可能性があります)";
+      ocrmEls.hint.textContent = m ? "模擬画面に反映されました(" + okText + "。表示: " + shownText(m) + ")" : "反映が確認できません(模擬画面を開いていますか?iPadの表示が止まっている可能性があります)";
     }
   }
   ocrmEls.rand.addEventListener("click", () => ocrmSend({ action: "randomize" }, "ランダム化", null));
@@ -2224,7 +2461,7 @@ __NAV_JS__
       svEls.err.hidden = false;
       svEls.err.textContent = (d && (d.message || d.error)) || "頭部ディスプレイの状態を取得できません";
       [svEls.mode, svEls.count, svEls.active, svEls.session, svEls.last, svEls.cond].forEach((e) => { e.textContent = "-"; });
-      svEls.toSurvey.disabled = svEls.toCustomer.disabled = svEls.toOcr.disabled = svEls.toInv.disabled = svEls.toFace.disabled = svEls.auto.disabled = true;
+      svEls.toSurvey.disabled = svEls.toCustomer.disabled = svEls.toOcr.disabled = svEls.toInv.disabled = svEls.toFace.disabled = svEls.toTalk.disabled = svEls.auto.disabled = true;
       ocrmEnable("unknown");
       return;
     }
@@ -2232,8 +2469,8 @@ __NAV_JS__
     svMode = s.mode;
     svEls.err.hidden = s.receiver !== false;
     if (s.receiver === false) svEls.err.textContent = "アンケート受信サーバが止まっています(件数はファイルから数えました)";
-    svEls.mode.textContent = s.mode === "survey" ? "アンケート表示中" : (s.mode === "ocrtest" ? "OCRテスト(模擬POS)" : (s.mode === "inventory" ? "残数入力" : (s.mode === "face" ? "顔" : "お客さん向け")))
-      + (s.pending_mode ? "(回答が終わったら「" + ({ survey: "アンケート", customer: "お客さん向け", inventory: "残数入力", ocrtest: "OCRテスト", face: "顔" })[s.pending_mode] + "」へ切り替え)" : "");
+    svEls.mode.textContent = s.mode === "survey" ? "アンケート表示中" : (s.mode === "ocrtest" ? "OCRテスト(模擬POS)" : (s.mode === "inventory" ? "残数入力" : (s.mode === "face" ? "顔" : (s.mode === "talk" ? "iPad対話" : "お客さん向け"))))
+      + (s.pending_mode ? "(回答が終わったら「" + ({ survey: "アンケート", customer: "お客さん向け", inventory: "残数入力", ocrtest: "OCRテスト", face: "顔", talk: "iPad対話" })[s.pending_mode] + "」へ切り替え)" : "");
     // iPad版のとき: 状態を読みに来ているiPadの台数(0台なら、iPadが開いていない/つながっていない)
     if (s.ipad && typeof s.ipad.connected === "number") svEls.ipad.textContent = " いまiPadの接続: " + s.ipad.connected + "台" + (s.ipad.connected === 0 ? "(iPadで /display を開いているか確認してください)" : "");
     else svEls.ipad.textContent = "";
@@ -2248,6 +2485,11 @@ __NAV_JS__
     svEls.toOcr.disabled = readOnlyAccount || s.mode === "ocrtest";
     svEls.toInv.disabled = readOnlyAccount || s.mode === "inventory";
     svEls.toFace.disabled = readOnlyAccount || s.mode === "face";
+    // iPad対話は、URL(talk_public_url / talk_server_url)が未設定のときは選べない
+    svEls.toTalk.disabled = readOnlyAccount || s.mode === "talk" || s.talk_configured === false;
+    svEls.toTalk.title = s.talk_configured === false ? "iPad対話のURLが未設定です" : "";
+    if (s.talk_configured === false && svEls.hint.dataset.talkNote !== "1") { svEls.hint.dataset.talkNote = "1"; svEls.hint.textContent = "iPad対話のURLが未設定です(「iPad対話を表示」は選べません)。" + svEls.hint.textContent; }
+    else if (s.talk_configured !== false && svEls.hint.dataset.talkNote === "1") { svEls.hint.dataset.talkNote = ""; svEls.hint.textContent = svEls.hint.textContent.replace("iPad対話のURLが未設定です(「iPad対話を表示」は選べません)。", ""); }
     svAutoOn = s.auto_face === true;
     svEls.auto.textContent = "自動切替(顔⇄アンケート): " + (svAutoOn ? "ON" : "OFF");
     svEls.auto.classList.toggle("primary", svAutoOn);
@@ -2271,6 +2513,7 @@ __NAV_JS__
       ? "頭部ディスプレイをアンケート画面に切り替えます。よろしいですか?"
       : mode === "inventory" ? "頭部ディスプレイを残数入力の画面に切り替えます(スタッフがログインして入力します。終わったらお客さん向けに戻してください)。よろしいですか?"
       : mode === "face" ? "頭部ディスプレイにロボットの顔を出します(お客さん向け画面は出なくなります。戻すときは「お客さん向けに戻す」)。よろしいですか?"
+      : mode === "talk" ? "頭部ディスプレイにiPad対話の画面を出します(お客さん向け画面は出なくなります。戻すときは「お客さん向けに戻す」)。よろしいですか?"
       : mode === "ocrtest" ? "頭部ディスプレイをOCRテスト用の模擬POS画面に切り替えます(お客さん向け画面は出なくなります)。よろしいですか?"
       : "頭部ディスプレイをお客さん向け画面に戻します。よろしいですか?" + (svEls.active.textContent.indexOf("回答中") === 0 ? "(いま回答中の人がいます)" : "");
     svEls.confirm.hidden = false;
@@ -2280,6 +2523,7 @@ __NAV_JS__
   svEls.toOcr.addEventListener("click", () => svAsk("ocrtest"));
   svEls.toInv.addEventListener("click", () => svAsk("inventory"));
   svEls.toFace.addEventListener("click", () => svAsk("face"));
+  svEls.toTalk.addEventListener("click", () => svAsk("talk"));
   svEls.no.addEventListener("click", () => { svPending = null; svEls.confirm.hidden = true; });
   svEls.yes.addEventListener("click", async () => {
     const mode = svPending;
@@ -2302,6 +2546,115 @@ __NAV_JS__
   });
   loadSurvey();
   NKField.poll(loadSurvey, 5000);
+
+  // --- 【2026-12-01追加】表示端末カード。/display に来たiPad(1台目・2台目…)ごとの表示モードと名前。GET/POST /api/display/devices(権限 display.survey_mode)。 ---
+  // 行は端末IDごとに1つ作って使い回す(入力中の名前・選択中の欄を、定期取得で書き換えない)。画面に出す文字は textContent だけで入れる。
+  (function () {
+    const block = document.getElementById("devBlock"), list = document.getElementById("devList"), hint = document.getElementById("devHint");
+    const badge = document.getElementById("devBadge"), note = document.getElementById("devNote");
+    if (!block || !list) return;
+    const rows = new Map();
+    let busy = false, msg = "", msgUntil = 0;
+    function say(t, ms) { msg = t; msgUntil = Date.now() + (ms || 6000); hint.textContent = t; }
+    function ageText(sec) {
+      if (typeof sec !== "number") return "不明";
+      if (sec < 20) return "いま接続中";
+      if (sec < 90) return Math.round(sec) + "秒前";
+      if (sec < 5400) return Math.round(sec / 60) + "分前";
+      return Math.round(sec / 3600) + "時間前";
+    }
+    async function send(body) {
+      busy = true;
+      try {
+        const res = await fetch("/api/display/devices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        let d = null; try { d = await res.json(); } catch (e2) { /* 本文がJSONでない */ }
+        if (!res.ok || !d || d.ok === false) { say("失敗: " + ((d && d.message) || ("操作エラー(" + res.status + ")")), 9000); return null; }
+        return d;
+      } catch (e) { say("失敗: 通信エラー(サーバーに接続できません)", 9000); return null; }
+      finally { busy = false; }
+    }
+    function makeRow(dev) {
+      const el = document.createElement("div"); el.className = "dv-row";
+      const no = document.createElement("b"); no.className = "dv-no";
+      const nameWrap = document.createElement("div"); nameWrap.className = "dv-name";
+      const name = document.createElement("input"); name.type = "text"; name.maxLength = 20; name.placeholder = "名前(任意。例: 入口)"; name.setAttribute("aria-label", "端末の名前");
+      const save = document.createElement("button"); save.type = "button"; save.textContent = "名前を保存";
+      nameWrap.append(name, save);
+      const sel = document.createElement("select"); sel.setAttribute("aria-label", "この端末の表示");
+      const del = document.createElement("button"); del.type = "button"; del.textContent = "削除";
+      const info = document.createElement("div"); info.className = "dv-info";
+      el.append(no, nameWrap, sel, del, info);
+      const r = { el, no, name, save, sel, del, info, id: dev.id, dirty: false, optKey: "" };
+      name.addEventListener("input", () => { r.dirty = true; });
+      const saveName = async () => {
+        if (busy) return;
+        const d = await send({ op: "set", id: r.id, name: name.value });
+        if (d) { r.dirty = false; say("名前を保存しました", 4000); apply(d); }
+      };
+      save.addEventListener("click", saveName);
+      name.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveName(); } });
+      sel.addEventListener("change", async () => {
+        if (busy) return;
+        const want = sel.value === "" ? null : sel.value;
+        say("切り替え中…", 3000);
+        const d = await send({ op: "set", id: r.id, mode: want });
+        if (d) { say(want ? "この端末の表示を切り替えました(約1秒で反映)" : "全体に合わせる設定にしました", 5000); apply(d); } else { load(); }
+      });
+      del.addEventListener("click", async () => {
+        if (busy || !confirm("この端末を一覧から外します(また接続すれば、新しい端末として並びます)。よろしいですか?")) return;
+        const d = await send({ op: "delete", id: r.id });
+        if (d) { say("一覧から外しました", 4000); apply(d); }
+      });
+      return r;
+    }
+    function apply(d) {
+      if (!d || d.configured === false || !d.ok) { block.style.display = "none"; return; }
+      block.style.display = "";
+      const devs = Array.isArray(d.devices) ? d.devices : [];
+      const ro = typeof readOnlyAccount !== "undefined" && readOnlyAccount;
+      const seen = new Set();
+      devs.forEach((dev) => {
+        seen.add(dev.id);
+        let r = rows.get(dev.id);
+        if (!r) { r = makeRow(dev); rows.set(dev.id, r); }
+        r.no.textContent = dev.label;
+        if (!r.dirty && document.activeElement !== r.name && r.name.value !== dev.name) r.name.value = dev.name || "";
+        // 選択肢: 全体に合わせる + 各モード(iPad対話はURL未設定なら選べない)。変わったときだけ作り直す
+        const optKey = JSON.stringify([d.global_label, d.talk_configured, (d.modes || []).map((m) => m.mode + m.enabled)]);
+        if (r.optKey !== optKey && document.activeElement !== r.sel) {
+          r.optKey = optKey; r.sel.textContent = "";
+          const o0 = document.createElement("option"); o0.value = ""; o0.textContent = "全体に合わせる(いまは「" + d.global_label + "」)"; r.sel.appendChild(o0);
+          (d.modes || []).forEach((m) => {
+            const o = document.createElement("option"); o.value = m.mode; o.textContent = m.label + (m.enabled ? "" : "(URL未設定のため選べません)"); o.disabled = !m.enabled; r.sel.appendChild(o);
+          });
+        }
+        if (document.activeElement !== r.sel) r.sel.value = dev.mode || "";
+        r.info.textContent = "最後に見た: " + ageText(dev.last_seen_age_s) + " / いまの表示: " + dev.effective_label + (dev.mode ? "(この端末だけ指定)" : "(全体に合わせている)") + (dev.stale ? " / 古い端末" : "");
+        r.el.classList.toggle("dv-stale", !!dev.stale);
+        r.name.disabled = r.save.disabled = r.sel.disabled = ro;
+        r.del.disabled = ro || !dev.stale;
+        r.del.title = dev.stale ? "" : "いま接続中、または最近まで来ていた端末は削除できません(5分以上来ていない端末だけ削除できます)";
+      });
+      rows.forEach((r, id) => { if (!seen.has(id)) { r.el.remove(); rows.delete(id); } });
+      // 並び順(番号順)を保つ
+      const want = devs.map((x) => rows.get(x.id).el), cur = Array.from(list.children);
+      if (want.length !== cur.length || want.some((e, i) => e !== cur[i])) want.forEach((e) => list.appendChild(e));   // 順番が変わったときだけ並べ直す(入力中の欄からフォーカスが外れないように)
+      const active = devs.filter((x) => x.connected).length;
+      badge.textContent = active + "台接続中"; badge.className = "sbadge " + (active > 0 ? "sb-ok" : "sb-mute");
+      note.textContent = devs.length ? "" : "まだ端末がありません";
+      if (!devs.length) hint.textContent = "iPadで /display を開くと、ここに並びます。";
+      else if (!(msg && Date.now() < msgUntil)) hint.textContent = "名前を入れて「名前を保存」、表示は一覧から選ぶとすぐに反映されます(約1秒)。";
+    }
+    async function load() {
+      if (busy) return;
+      let d = null;
+      try { const res = await fetch("/api/display/devices"); d = res.ok ? await res.json() : null; } catch (e) { d = null; }
+      if (d === null) return;   // 取得できないときは、いまの表示のまま
+      apply(d);
+    }
+    load();
+    NKField.poll(load, 5000);
+  })();
 
   // --- メニュー編集(2026-10-27追加): 追加・名前の変更・削除・初期食数。iPadと同じ DisplayHub.edit_menu(POST /api/menu/edit、権限 display.menu_edit) ---
   const mnEls = {
@@ -2552,6 +2905,705 @@ __NAV_JS__
   ocrEls.tuneRevert.addEventListener("click", () => ocrTune("revert", "自動調整の前のカメラ設定へ戻します。よろしいですか?"));
   loadOcr();
   NKField.poll(loadOcr, 5000);
+  // --- 【2026-11-20追加】腕(モーター)カード(左右2モーター対応)。状態は /api/arm/state を1秒ごとに取得、操作は /api/arm/command ---
+  // ジョグは押している間だけ150 msごとに送る(対象ごと)。離す・画面を離れる・タブが隠れる・通信切断・送信エラーで、すぐ送信をやめる。
+  (function () {
+    const $a = (id) => document.getElementById(id);
+    const side = (k) => ({ key: k, col: $a("armCol" + k), stateBox: $a("armStateBox" + k), state: $a("armState" + k), dir: $a("armDir" + k), homeSw: $a("armHomeSw" + k),
+      farSw: $a("armFarSw" + k), pwmNow: $a("armPwmNow" + k), bounces: $a("armBounces" + k), err: $a("armErr" + k), errBox: $a("armErrBox" + k),
+      pwm: $a("armPwm" + k), speed: $a("armSpeedBtn" + k), inv: $a("armDirInv" + k), jogM: $a("armJogMinusBtn" + k), jogP: $a("armJogPlusBtn" + k),
+      start: $a("armStartBtn" + k), stop: $a("armStopBtn" + k) });
+    const sides = { L: side("L"), R: side("R") };
+    const els = { badge: $a("armBadge"), conn: $a("armConn"), connBox: $a("armConnBox"), mode: $a("armMode"), run: $a("armRun"), cycles: $a("armAltCycles"),
+      err: $a("armErr"), errBox: $a("armErrBox"), last: $a("armLastResp"), hint: $a("armHint"), rHint: $a("armSideHintR"), stopAll: $a("armStopBtn"),
+      alt: $a("armAltBtn"), altPause: $a("armAltPause"), altPauseBtn: $a("armAltPauseBtn"), save: $a("armSaveBtn"), load: $a("armLoadBtn"), defaults: $a("armDefaultsBtn"),
+      home: $a("armHomeBtn"), modeB: $a("armModeBounceBtn"), modeM: $a("armModeMechBtn"), deg: $a("armDeg"), goto: $a("armGotoBtn"), angle: $a("armAngle") };
+    if (!els.stopAll) return;
+    const STATE_JA = { IDLE: "停止", RUN: "往復中", PAUSE: "端で一時停止", HOMING_SEEK: "原点出し中", HOMING_BACKOFF: "原点出し中", READY: "準備完了", MOVING: "移動中", JOG: "手動(ジョグ)", ERROR: "エラー" };
+    const MODE_JA = { BOUNCE: "往復", MECH: "原点出し+角度" };
+    const RUN_JA = { NONE: "停止", L: "左のみ", R: "右のみ", ALT: "左右交互", LR: "左右それぞれ往復中" };
+    const DIR_JA = { HOME: "HOME側", FAR: "FAR側" };
+    const CONFIRM_MSG = "腕が動きます。周囲に人や物がありませんか?";
+    const ALT_MSG = "左右の腕が動きます。周囲に人や物がありませんか?";
+    const SAVE_MSG = "いまの速度・向き反転・一時停止を、Unoに保存します";
+    const OLD_FW = "Unoのファームが古い(右に未対応)";
+    const SIDE_JA = { L: "左", R: "右" };
+    const JOG_MS = 150;
+    let last = null;          // 最後に取得できた状態(取得失敗ならnull=不明)
+    let fetchFailed = false;
+    let msg = "", msgUntil = 0;
+    let jogTimer = null, jogBtn = null, jogBusy = false;
+    const hold = {};          // 送った直後の入力欄は、少しの間、状態で上書きしない
+    function setText(el, t) { if (el.textContent !== t) el.textContent = t; }
+    function setMetric(box, st) { if (st) { if (box.dataset.state !== st) box.dataset.state = st; } else if (box.dataset.state) delete box.dataset.state; }
+    function say(t, ms) { msg = t; msgUntil = Date.now() + (ms || 8000); render(); }
+    // 右(と、交互・保存などの新しい操作)に対応した状態か。leftとrightの両方が来ていればv2
+    function v2() { return !!last && !!last.left && !!last.right && typeof last.left === "object" && typeof last.right === "object"; }
+    function sideState(k) {
+      if (!last) return null;
+      if (k === "L") return (last.left && typeof last.left === "object") ? last.left : last;
+      return (last.right && typeof last.right === "object") ? last.right : null;
+    }
+    // 操作できない理由(止める以外)。空なら操作できる
+    function blockReason() {
+      if (typeof readOnlyAccount !== "undefined" && readOnlyAccount) return "閲覧専用のアカウントです";
+      if (fetchFailed || !last) return "腕の状態を取得できません";
+      if (last.stale) return "ノード未接続(不明): 腕の状態が届いていません";
+      if (last.connected !== true) return "腕に接続されていません";
+      if (state.estopEngaged) return "緊急停止中です。解除してから操作してください";
+      return "";
+    }
+    // 対象(L/R)の操作を止める理由。右が未対応なら右だけ無効
+    function sideReason(k) { return blockReason() || (k === "R" && !v2() ? OLD_FW : ""); }
+    function newReason() { return blockReason() || (v2() ? "" : OLD_FW); }
+    function sync(el, v) {
+      if (!el || v === undefined || v === null || Date.now() < (hold[el.id] || 0)) return;
+      if (el.type === "checkbox") { if (typeof v === "boolean") NKField.set(el, v); }
+      else if (typeof v === "number" && Number.isFinite(v)) NKField.set(el, v);
+    }
+    function renderSide(S, live) {
+      const d = live ? sideState(S.key) : null;
+      const ok = !!d;
+      setText(S.state, ok ? (STATE_JA[d.state] || String(d.state || "-")) : "-");
+      setMetric(S.stateBox, ok && d.state === "ERROR" ? "bad" : "");
+      setText(S.dir, ok ? (DIR_JA[d.dir] || String(d.dir || "-")) : "-");
+      setText(S.homeSw, ok ? (d.home ? "検知" : "なし") : "-");
+      setText(S.farSw, ok ? (d.far ? "検知" : "なし") : "-");
+      setText(S.pwmNow, ok && typeof d.pwm === "number" ? String(d.pwm) : "-");
+      setText(S.bounces, ok && typeof d.bounces === "number" ? String(d.bounces) : "-");
+      const hasErr = ok && d.err && d.err !== "NONE";
+      setText(S.err, ok ? (hasErr ? String(d.err) : "なし") : "-"); setMetric(S.errBox, hasErr ? "bad" : "");
+      if (ok) { sync(S.pwm, d.speed); sync(S.inv, d.dirinv); }
+      S.col.classList.toggle("off", S.key === "R" && live && !ok);
+    }
+    function render() {
+      const s = last, stale = !s || s.stale;
+      let conn, badge, bcls;
+      if (fetchFailed || !s) { conn = "取得できません"; badge = "取得できません"; bcls = "sb-warn"; }
+      else if (stale) { conn = "不明"; badge = "不明"; bcls = "sb-mute"; }
+      else if (s.connected === true) { conn = "接続中"; badge = STATE_JA[s.state] || String(s.state || "-"); bcls = s.state === "ERROR" ? "sb-bad" : "sb-ok"; }
+      else { conn = "未接続"; badge = "未接続"; bcls = "sb-warn"; }
+      setText(els.badge, badge); const bc = "sbadge " + bcls; if (els.badge.className !== bc) els.badge.className = bc;
+      setText(els.conn, conn); setMetric(els.connBox, conn === "接続中" ? "ok" : (conn === "未接続" ? "bad" : "warn"));
+      const live = !!s && !stale;
+      setText(els.mode, live ? (MODE_JA[s.mode] || String(s.mode || "-")) : "-");
+      setText(els.run, live && s.run ? (RUN_JA[s.run] || String(s.run)) : "-");
+      setText(els.cycles, live && typeof s.altcycles === "number" ? String(s.altcycles) : "-");
+      const hasErr = live && s.err && s.err !== "NONE";
+      setText(els.err, live ? (hasErr ? String(s.err) : "なし") : "-"); setMetric(els.errBox, hasErr ? "bad" : "");
+      setText(els.last, live && s.last_response ? String(s.last_response) + (s.last_event ? "(" + s.last_event + ")" : "") : "-");
+      let ang = "-";
+      if (live && s.mode === "MECH") ang = s.homed ? (Number(s.ang_deg).toFixed(1) + " 度") : "原点出し前";
+      setText(els.angle, ang);
+      els.modeB.setAttribute("aria-pressed", live && s.mode === "BOUNCE" ? "true" : "false");
+      els.modeM.setAttribute("aria-pressed", live && s.mode === "MECH" ? "true" : "false");
+      renderSide(sides.L, live); renderSide(sides.R, live);
+      if (live) sync(els.altPause, s.altpause);
+      const rOld = live && s.connected === true && !v2();
+      if (els.rHint.hidden === rOld) els.rHint.hidden = !rOld;
+      const ro = typeof readOnlyAccount !== "undefined" && readOnlyAccount;
+      const whyG = blockReason(), whyN = newReason();
+      // 役割で無効化されたボタン(nkLocked)は有効に戻さない。止めるは、状態にかかわらず押せる(閲覧専用だけ不可)
+      function apply(list, why) {
+        list.forEach((el) => { const want = !!why || el.dataset.nkLocked === "1"; if (el.disabled !== want) el.disabled = want; });
+      }
+      apply([els.home, els.modeB, els.modeM, els.goto, els.deg, sides.L.pwm, sides.L.speed, sides.L.jogM, sides.L.jogP, sides.L.start], whyG);
+      apply([sides.R.pwm, sides.R.speed, sides.R.inv, sides.R.jogM, sides.R.jogP, sides.R.start], sideReason("R"));
+      apply([sides.L.inv, els.alt, els.altPause, els.altPauseBtn, els.save, els.load, els.defaults], whyN);
+      [els.stopAll, sides.L.stop, sides.R.stop].forEach((el) => {
+        const stopDis = ro || el.dataset.nkLocked === "1";
+        if (el.disabled !== stopDis) el.disabled = stopDis;
+      });
+      if (jogTimer !== null && jogBtn && sideReason(jogBtn.dataset.target)) stopJog();
+      let text;
+      if (msg && Date.now() < msgUntil) text = msg;
+      else if (whyG) text = whyG + "(止めるボタンは押せます)";
+      else if (whyN) text = whyN;
+      else text = "操作できます";
+      setText(els.hint, text);
+    }
+    async function post(payload) {
+      try {
+        const res = await fetch("/api/arm/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        let d = null;
+        try { d = await res.json(); } catch (e2) { /* 本文がJSONでない */ }
+        if (!res.ok) return { ok: false, message: (d && d.message) || ("操作エラー(" + res.status + ")") };
+        return { ok: !(d && d.ok === false), message: (d && d.message) || "" };
+      } catch (e) {
+        return { ok: false, message: "通信エラー: サーバーに接続できません" };
+      }
+    }
+    // reasonFn: この操作を止める理由を返す関数。ask: 確認ダイアログの文(無ければ確認なし)
+    async function act(payload, okText, ask, reasonFn) {
+      if ((reasonFn || blockReason)()) { render(); return null; }
+      if (ask && !confirm(ask)) return null;
+      const r = await post(payload);
+      say(r.ok ? okText : ("失敗: " + r.message), r.ok ? 3000 : 8000);
+      fetchArm();
+      return r;
+    }
+    // 止めるは確認なし・状態にかかわらず送る(ジョグも先にやめる)
+    async function stopCmd(target, okText) {
+      stopJog();
+      const r = await post({ cmd: "stop", target: target });
+      say(r.ok ? okText : ("止められませんでした: " + r.message), r.ok ? 3000 : 12000);
+      fetchArm();
+    }
+    els.stopAll.addEventListener("click", () => stopCmd("ALL", "全部止めました"));
+    ["L", "R"].forEach((k) => {
+      const S = sides[k], name = SIDE_JA[k], why = () => sideReason(k);
+      S.stop.addEventListener("click", () => stopCmd(k, name + "を止めました"));
+      S.start.addEventListener("click", () => act({ cmd: "start", target: k }, name + "の往復をはじめました", CONFIRM_MSG, why));
+      S.speed.addEventListener("click", async () => {
+        const raw = String(S.pwm.value).trim();
+        const v = Number(raw);
+        if (raw === "" || !Number.isInteger(v) || v < 0 || v > 255) { say("速度は 0〜255 の整数で入力してください"); return; }
+        const r = await act({ cmd: "speed", target: k, pwm: v }, name + "の速度を " + v + " にしました", null, why);
+        if (r && r.ok) { hold[S.pwm.id] = Date.now() + 3000; NKField.clean(S.pwm); }
+      });
+      S.inv.addEventListener("change", async () => {
+        const want = S.inv.checked;
+        const r = await act({ cmd: "dirinv", target: k, value: want }, name + "の向き反転を" + (want ? "入れました" : "切りました"), null, k === "L" ? newReason : why);
+        if (r && r.ok) { hold[S.inv.id] = Date.now() + 3000; NKField.clean(S.inv); }
+        else { hold[S.inv.id] = 0; NKField.clean(S.inv); const d = sideState(k); if (d && typeof d.dirinv === "boolean") NKField.set(S.inv, d.dirinv, { force: true }); else S.inv.checked = !want; }
+      });
+    });
+    els.alt.addEventListener("click", () => act({ cmd: "start", target: "ALT" }, "左右交互をはじめました", ALT_MSG, newReason));
+    els.altPauseBtn.addEventListener("click", async () => {
+      const raw = String(els.altPause.value).trim();
+      const v = Number(raw);
+      if (raw === "" || !Number.isInteger(v) || v < 0 || v > 5000) { say("一時停止は 0〜5000 の整数(ms)で入力してください"); return; }
+      const r = await act({ cmd: "altpause", ms: v }, "交互の一時停止を " + v + " ms にしました", null, newReason);
+      if (r && r.ok) { hold[els.altPause.id] = Date.now() + 3000; NKField.clean(els.altPause); }
+    });
+    els.save.addEventListener("click", () => act({ cmd: "save" }, "設定を保存しました", SAVE_MSG, newReason));
+    els.load.addEventListener("click", () => act({ cmd: "load" }, "保存した設定へ戻しました", null, newReason));
+    els.defaults.addEventListener("click", () => act({ cmd: "defaults" }, "既定へ戻しました", null, newReason));
+    els.home.addEventListener("click", () => act({ cmd: "home" }, "原点出しを依頼しました", CONFIRM_MSG));
+    els.modeB.addEventListener("click", () => act({ cmd: "mode", mode: "bounce" }, "往復モードにしました", null));
+    els.modeM.addEventListener("click", () => act({ cmd: "mode", mode: "mech" }, "原点出し+角度モードにしました", null));
+    els.goto.addEventListener("click", () => {
+      const raw = String(els.deg.value).trim();
+      const v = Number(raw);
+      if (raw === "" || !Number.isFinite(v) || v < 0 || v > 360) { say("角度は 0〜360 の数字で入力してください"); return; }
+      act({ cmd: "goto", deg: v }, v + " 度への移動を依頼しました", CONFIRM_MSG);
+    });
+    // ジョグ: 押している間だけ150 msごとに送る。前の送信が終わっていなければ重ねない
+    async function jogTick() {
+      if (jogTimer === null || jogBusy) return;
+      if (document.hidden || !jogBtn || !jogBtn.offsetParent || sideReason(jogBtn.dataset.target)) { stopJog(); return; }
+      jogBusy = true;
+      const r = await post({ cmd: "jog", target: jogBtn ? jogBtn.dataset.target : "L", dir: jogBtn ? jogBtn.dataset.dir : "+" });
+      jogBusy = false;
+      if (!r.ok) { stopJog(); say("ジョグを止めました: " + r.message, 10000); }
+    }
+    function startJog(btn) {
+      if (jogTimer !== null || btn.disabled || sideReason(btn.dataset.target)) return;
+      jogBtn = btn; btn.classList.add("held");
+      jogTimer = setInterval(jogTick, JOG_MS);
+      jogTick();
+    }
+    function stopJog() {
+      if (jogTimer !== null) { clearInterval(jogTimer); jogTimer = null; }
+      if (jogBtn) { jogBtn.classList.remove("held"); jogBtn = null; }
+    }
+    [[sides.L.jogM, "L", "-"], [sides.L.jogP, "L", "+"], [sides.R.jogM, "R", "-"], [sides.R.jogP, "R", "+"]].forEach((t) => {
+      const b = t[0];
+      b.dataset.target = t[1]; b.dataset.dir = t[2];
+      b.addEventListener("pointerdown", (ev) => { if (ev.button > 0) return; ev.preventDefault(); try { b.setPointerCapture(ev.pointerId); } catch (e) { /* 取れなくても動く */ } startJog(b); });
+      ["pointerup", "pointercancel", "lostpointercapture", "pointerleave"].forEach((n) => b.addEventListener(n, stopJog));
+      b.addEventListener("contextmenu", (ev) => ev.preventDefault());
+      b.addEventListener("keydown", (ev) => { if ((ev.key === " " || ev.key === "Enter") && !ev.repeat) { ev.preventDefault(); startJog(b); } });
+      b.addEventListener("keyup", stopJog);
+      b.addEventListener("blur", stopJog);
+    });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) stopJog(); });
+    window.addEventListener("blur", stopJog);
+    window.addEventListener("pagehide", stopJog);
+    window.addEventListener("offline", stopJog);
+    async function fetchArm() {
+      try {
+        const res = await fetch("/api/arm/state");
+        if (res.ok) { last = await res.json(); fetchFailed = false; }
+        else { last = null; fetchFailed = true; }
+      } catch (e) {
+        last = null; fetchFailed = true;
+      }
+      if (fetchFailed || !last || last.stale || last.connected !== true) stopJog();
+      render();
+    }
+    NKField.guard([els.deg, sides.L.pwm, sides.R.pwm, sides.L.inv, sides.R.inv, els.altPause]);
+    NKField.poll(fetchArm, 1000);
+    fetchArm();
+  })();
+  // --- 【2026-12-01追加】頭(首)カード。状態は /api/head/state を1秒ごとに取得、操作は /api/head/command ---
+  // 左を向く=B正転(FT)、右=B逆転(RT)、お辞儀=A逆転(RT)、のけぞる=A正転(FT)。手動の秒数は最大5秒(サーバーも5秒で拒否)。
+  (function () {
+    const $h = (id) => document.getElementById(id);
+    const els = { badge: $h("headBadge"), conn: $h("headConn"), connBox: $h("headConnBox"), greet: $h("headGreet"), greetBox: $h("headGreetBox"),
+      aState: $h("headAState"), bState: $h("headBState"), event: $h("headEvent"), hint: $h("headHint"), stop: $h("headStopBtn"), greetBtn: $h("headGreetBtn"), bowOnlyBtn: $h("headBowOnlyBtn"), lookBtn: $h("headLookBtn"),
+      aPwm: $h("headAPwm"), aPwmR: $h("headAPwmR"), bPwm: $h("headBPwm"), pwmNote: $h("headPwmNote"), aFwdIn: $h("headAFwdPwmIn"), aRevIn: $h("headARevPwmIn"), bIn: $h("headBPwmIn"), aFwdSet: $h("headAFwdPwmSet"), aRevSet: $h("headARevPwmSet"),
+      bSet: $h("headBPwmSet"), pwmReset: $h("headPwmResetBtn"), pwmMax: $h("headPwmMaxText"), pwmRevert: $h("headPwmRevertSec") };
+    if (!els.stop) return;
+    const MOVES = [
+      { btn: $h("headLeftBtn"), sec: $h("headLeftSec"), pwm: $h("headLeftPwm"), motor: "B", dir: "F", ok: "左を向きます" },
+      { btn: $h("headRightBtn"), sec: $h("headRightSec"), pwm: $h("headRightPwm"), motor: "B", dir: "R", ok: "右を向きます" },
+      { btn: $h("headBowBtn"), sec: $h("headBowSec"), pwm: $h("headBowPwm"), motor: "A", dir: "R", ok: "お辞儀をします" },
+      { btn: $h("headBackBtn"), sec: $h("headBackSec"), pwm: $h("headBackPwm"), motor: "A", dir: "F", ok: "のけぞります" } ];
+    const MAX_SEC = 5.0;
+    const ST_JA = { STOP: "停止", FWD: "動作中(正転)", REV: "動作中(逆転)" };
+    const HEAD_CONFIRM_MSG = "頭が動きます。周囲に人や物がありませんか?";
+    let last = null, fetchFailed = false, msg = "", msgUntil = 0;
+    function setText(el, t) { if (el.textContent !== t) el.textContent = t; }
+    function setMetric(box, st) { if (st) { if (box.dataset.state !== st) box.dataset.state = st; } else if (box.dataset.state) delete box.dataset.state; }
+    function say(t, ms) { msg = t; msgUntil = Date.now() + (ms || 8000); render(); }
+    function blockReason() {
+      if (typeof readOnlyAccount !== "undefined" && readOnlyAccount) return "閲覧専用のアカウントです";
+      if (fetchFailed || !last) return "頭の状態を取得できません";
+      if (last.stale) return "ノード未接続(不明): 頭の状態が届いていません";
+      if (last.connected !== true) return "頭に接続されていません";
+      if (state.estopEngaged) return "緊急停止中です。解除してから操作してください";
+      return "";
+    }
+    function moveReason() { return blockReason() || ((last && last.greet_running) ? "あいさつ中です" : ""); }
+    // テスト用の速度(2026-12-04): 動いている間(あいさつ・モーターが STOP でない)は変えられない。上限はノードの test_pwm_max(無いときは 100)。サーバーも同じ検査をする。
+    function pwmMax() { const m = last && !last.stale ? last.test_pwm_max : null; return (Number.isInteger(m) && m >= 1 && m <= 255) ? m : 100; }
+    function speedReason() {
+      const why = blockReason();
+      if (why) return why;
+      const run = (v) => v && v !== "STOP";
+      if (last && (last.greet_running || run(last.a_state) || run(last.b_state))) return "動いている間は、変えられません";
+      return "";
+    }
+    function motorText(live, st, rem) {
+      if (!live || !st) return "-";
+      const t = ST_JA[st] || String(st);
+      return (typeof rem === "number" && rem > 0) ? t + "(残り " + rem.toFixed(1) + " 秒)" : t;
+    }
+    function render() {
+      const s = last, live = !!s && !s.stale;
+      let conn, badge, bcls;
+      if (fetchFailed || !s) { conn = "取得できません"; badge = "取得できません"; bcls = "sb-warn"; }
+      else if (s.stale) { conn = "不明"; badge = "不明"; bcls = "sb-mute"; }
+      else if (s.connected === true) { conn = "接続中"; badge = s.greet_running ? "あいさつ中" : "待機中"; bcls = "sb-ok"; }
+      else { conn = "未接続"; badge = "未接続"; bcls = "sb-warn"; }
+      setText(els.badge, badge); const bc = "sbadge " + bcls; if (els.badge.className !== bc) els.badge.className = bc;
+      setText(els.conn, conn); setMetric(els.connBox, conn === "接続中" ? "ok" : (conn === "未接続" ? "bad" : "warn"));
+      setText(els.greet, live ? (s.greet_running ? "実行中" : "していない") : "-");
+      setText(els.aState, motorText(live, s && s.a_state, s && s.a_rem));
+      setText(els.bState, motorText(live, s && s.b_state, s && s.b_rem));
+      const ev = live ? [s.last_event, s.last_reject ? "(拒否: " + s.last_reject + ")" : ""].filter(Boolean).join(" ") : "";
+      setText(els.event, ev || "-");
+      const af = live ? (typeof s.a_pwm_f === "number" ? s.a_pwm_f : s.a_pwm) : null;
+      setText(els.aPwm, typeof af === "number" ? String(af) : "-");
+      setText(els.aPwmR, live && typeof s.a_pwm_r === "number" ? String(s.a_pwm_r) : "-");
+      setText(els.bPwm, live && typeof s.b_pwm === "number" ? String(s.b_pwm) : "-");
+      const active = live && s.test_pwm_active === true;
+      const rin = (live && typeof s.test_pwm_revert_in === "number") ? Math.ceil(s.test_pwm_revert_in) : 0;
+      const pnote = active ? (rin > 0 ? "テスト用の速度を使用中。あと " + rin + " 秒で既定の速度に戻ります" : "テスト用の速度を使用中。動作が終わりしだい、既定の速度に戻ります") : "";
+      setText(els.pwmNote, pnote); if (els.pwmNote.hidden !== !pnote) els.pwmNote.hidden = !pnote;
+      const mx = pwmMax();
+      [els.aFwdIn, els.aRevIn, els.bIn].concat(MOVES.map((m) => m.pwm)).forEach((el) => { if (el.getAttribute("max") !== String(mx)) el.setAttribute("max", String(mx)); });
+      setText(els.pwmMax, "入力できるのは 1〜" + mx + "(上限 " + mx + ")");
+      if (live && typeof s.test_pwm_revert_sec === "number") setText(els.pwmRevert, Math.round(s.test_pwm_revert_sec / 60 * 10) / 10 + "分");
+      const ro = typeof readOnlyAccount !== "undefined" && readOnlyAccount;
+      const whyG = blockReason(), whyM = moveReason();
+      function apply(list, why) { list.forEach((el) => { const want = !!why || el.dataset.nkLocked === "1"; if (el.disabled !== want) el.disabled = want; }); }
+      apply([els.greetBtn, els.bowOnlyBtn, els.lookBtn], whyM);
+      MOVES.forEach((m) => apply([m.btn, m.sec, m.pwm], whyM));
+      apply([els.aFwdIn, els.aRevIn, els.bIn, els.aFwdSet, els.aRevSet, els.bSet, els.pwmReset], speedReason());
+      const stopDis = ro || els.stop.dataset.nkLocked === "1";
+      if (els.stop.disabled !== stopDis) els.stop.disabled = stopDis;
+      let text;
+      if (msg && Date.now() < msgUntil) text = msg;
+      else if (whyG) text = whyG + "(止めるボタンは押せます)";
+      else if (whyM) text = whyM + "(止めるボタンだけ押せます)";
+      else text = "操作できます";
+      setText(els.hint, text);
+    }
+    async function post(payload) {
+      try {
+        const res = await fetch("/api/head/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        let d = null;
+        try { d = await res.json(); } catch (e2) { /* 本文がJSONでない */ }
+        if (!res.ok) return { ok: false, message: (d && d.message) || ("操作エラー(" + res.status + ")") };
+        return { ok: !(d && d.ok === false), message: (d && d.message) || "" };
+      } catch (e) {
+        return { ok: false, message: "通信エラー: サーバーに接続できません" };
+      }
+    }
+    async function act(payload, okText, ask, reasonFn) {
+      if ((reasonFn || blockReason)()) { render(); return; }
+      if (ask && !confirm(ask)) return;
+      const r = await post(payload);
+      say(r.ok ? okText : ("失敗: " + r.message), r.ok ? 3000 : 8000);
+      fetchHead();
+    }
+    els.stop.addEventListener("click", async () => {
+      const r = await post({ cmd: "stop" });
+      say(r.ok ? "止めました" : ("止められませんでした: " + r.message), r.ok ? 3000 : 12000);
+      fetchHead();
+    });
+    els.greetBtn.addEventListener("click", () => act({ cmd: "greet" }, "左右を見てお辞儀をはじめました", HEAD_CONFIRM_MSG, moveReason));
+    els.bowOnlyBtn.addEventListener("click", () => act({ cmd: "bow" }, "お辞儀をはじめました", HEAD_CONFIRM_MSG, moveReason));
+    els.lookBtn.addEventListener("click", () => act({ cmd: "look" }, "左右を見回しはじめました", HEAD_CONFIRM_MSG, moveReason));
+    MOVES.forEach((m) => {
+      m.btn.addEventListener("click", () => {
+        const raw = String(m.sec.value).trim();
+        const v = Number(raw);
+        if (raw === "" || !Number.isFinite(v) || v < 0.1 || v > MAX_SEC) { say("秒数は 0.1〜" + MAX_SEC.toFixed(1) + " の数字で入力してください"); return; }
+        const payload = { cmd: "move", motor: m.motor, dir: m.dir, sec: Math.round(v * 10) / 10 };
+        const praw = String(m.pwm.value).trim();
+        if (praw !== "") {   // この1回の動きだけの PWM(空欄=設定された速度)。設定そのものは変わらない
+          const pv = Number(praw), mx = pwmMax();
+          if (!Number.isInteger(pv) || pv < 1 || pv > mx) { say("この動きだけのPWMは 1〜" + mx + " の整数で入力してください(空欄なら設定された速度)"); return; }
+          payload.pwm = pv;
+        }
+        act(payload, m.ok, HEAD_CONFIRM_MSG, praw !== "" ? speedReason : moveReason);
+      });
+    });
+    function sendPwm(inp, motor, label, dir) {
+      const raw = String(inp.value).trim(), v = Number(raw), mx = pwmMax();
+      if (raw === "" || !Number.isInteger(v) || v < 1 || v > mx) { say(label + "の速度は 1〜" + mx + " の整数で入力してください(上限 " + mx + ")"); return; }
+      const payload = { cmd: "speed", motor: motor, pwm: v };
+      if (dir) payload.dir = dir;   // A のけぞり=F / お辞儀=R(省略=両方向。B には付けない)
+      act(payload, label + "の速度を " + v + " にしました(テスト用。あとで既定に戻ります)", "", speedReason);
+    }
+    els.aFwdSet.addEventListener("click", () => sendPwm(els.aFwdIn, "A", "のけぞり", "F"));
+    els.aRevSet.addEventListener("click", () => sendPwm(els.aRevIn, "A", "お辞儀", "R"));
+    els.bSet.addEventListener("click", () => sendPwm(els.bIn, "B", "左右(B)"));
+    els.pwmReset.addEventListener("click", () => act({ cmd: "speed_reset" }, "速度を既定(のけぞり=40、お辞儀=20、左右=35)に戻しました", "", speedReason));
+    async function fetchHead() {
+      try {
+        const res = await fetch("/api/head/state");
+        if (res.ok) { last = await res.json(); fetchFailed = false; }
+        else { last = null; fetchFailed = true; }
+      } catch (e) {
+        last = null; fetchFailed = true;
+      }
+      render();
+    }
+    NKField.guard(MOVES.map((m) => m.sec));
+    NKField.guard(MOVES.map((m) => m.pwm));
+    NKField.guard([els.aFwdIn, els.aRevIn, els.bIn]);
+    NKField.poll(fetchHead, 1000);
+    fetchHead();
+  })();
+
+  // --- 【2026-12-01追加】iPad対話カード。状態は /api/talk/state を3秒ごとに取得、操作は /api/talk/command(stop / say_test / accept)。 ---
+  // 2台目の talk_server へは、サーバー側の中継(talk_proxy.py)が許可リストだけを送る。画面に出す文字は textContent だけで入れる。
+  (function () {
+    const $t = (id) => document.getElementById(id);
+    const els = { badge: $t("talkBadge"), run: $t("talkRun"), runBox: $t("talkRunBox"), accept: $t("talkAccept"), acceptBox: $t("talkAcceptBox"),
+      bridge: $t("talkBridge"), bridgeBox: $t("talkBridgeBox"), ollama: $t("talkOllama"), ollamaBox: $t("talkOllamaBox"), model: $t("talkModel"),
+      menu: $t("talkMenu"), sync: $t("talkSync"), syncBox: $t("talkSyncBox"), checked: $t("talkChecked"), stop: $t("talkStopBtn"), test: $t("talkTestBtn"), acceptBtn: $t("talkAcceptBtn"),
+      links: $t("talkLinks"), hint: $t("talkHint") };
+    if (!els.stop) return;
+    const TEST_CONFIRM_MSG = "ロボットのスピーカーから「テスト発話です。聞こえますか。」と話します。よろしいですか?";
+    let last = null, fetchFailed = false, msg = "", msgUntil = 0, busy = false, linksKey = "";
+    function setText(el, t) { if (el.textContent !== t) el.textContent = t; }
+    function setMetric(box, st) { if (st) { if (box.dataset.state !== st) box.dataset.state = st; } else if (box.dataset.state) delete box.dataset.state; }
+    function say(t, ms) { msg = t; msgUntil = Date.now() + (ms || 8000); render(); }
+    function st() { return last && last.state ? last.state : null; }
+    function triText(v, yes, no) { return v === true ? yes : (v === false ? no : "不明"); }
+    function triMetric(box, v) { setMetric(box, v === true ? "ok" : (v === false ? "bad" : "warn")); }
+    function blockReason() {
+      if (typeof readOnlyAccount !== "undefined" && readOnlyAccount) return "閲覧専用のアカウントです";
+      if (fetchFailed || !last) return "状態を取得できません";
+      if (last.configured === false) return "iPad対話サーバーが未設定です";
+      if (!last.reachable) return "iPad対話サーバーから応答がありません";
+      return "";
+    }
+    function speakReason() {
+      const why = blockReason();
+      if (why) return why;
+      if (state.estopEngaged) return "緊急停止中です。解除してから操作してください";
+      if (st() && st().accept === false) return "受付を停止中です";
+      return "";
+    }
+    function renderLinks() {
+      const list = (last && Array.isArray(last.links)) ? last.links : [];
+      const key = JSON.stringify(list);
+      if (key === linksKey) return;
+      linksKey = key;
+      els.links.textContent = "";
+      list.forEach((l) => {
+        if (!l || typeof l.url !== "string" || !/^https?:[/][/]/.test(l.url)) return;
+        const row = document.createElement("div"); row.className = "talk-link";
+        const name = document.createElement("span"); name.textContent = String(l.label || "");
+        const inp = document.createElement("input"); inp.type = "text"; inp.readOnly = true; inp.value = l.url; inp.setAttribute("aria-label", String(l.label || "") + "のURL");
+        const copy = document.createElement("button"); copy.type = "button"; copy.textContent = "コピー";
+        copy.addEventListener("click", async () => {
+          try { await navigator.clipboard.writeText(l.url); say("URLをコピーしました", 3000); return; } catch (e) { /* 非https等はフォールバック */ }
+          inp.select();
+          let ok = false; try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
+          say(ok ? "URLをコピーしました" : "コピーできませんでした。選択した文字を長押しでコピーしてください", ok ? 3000 : 8000);
+        });
+        const open = document.createElement("a"); open.href = l.url; open.target = "_blank"; open.rel = "noopener"; open.textContent = "開く";
+        row.append(name, inp, copy, open);
+        els.links.appendChild(row);
+      });
+    }
+    function render() {
+      const s = st();
+      let badge, bcls, run;
+      if (fetchFailed || !last) { badge = "取得できません"; bcls = "sb-warn"; run = "取得できません"; }
+      else if (last.configured === false) { badge = "未設定"; bcls = "sb-mute"; run = "未設定"; }
+      else if (!last.reachable) { badge = "応答なし"; bcls = "sb-warn"; run = "応答なし"; }
+      else if (s && s.accept === false) { badge = "受付停止中"; bcls = "sb-warn"; run = "稼働中"; }
+      else { badge = "稼働中"; bcls = "sb-ok"; run = "稼働中"; }
+      setText(els.badge, badge); const bc = "sbadge " + bcls; if (els.badge.className !== bc) els.badge.className = bc;
+      const live = !!(last && last.reachable);
+      setText(els.run, run); setMetric(els.runBox, run === "稼働中" ? "ok" : (run === "未設定" ? "" : "bad"));
+      setText(els.accept, live && s ? triText(s.accept, "受け付けている", "停止中") : "-");
+      if (live && s) triMetric(els.acceptBox, s.accept); else setMetric(els.acceptBox, "");
+      setText(els.bridge, live && s ? triText(s.bridge_ok, "接続できる", "応答なし") : "-");
+      if (live && s) triMetric(els.bridgeBox, s.bridge_ok); else setMetric(els.bridgeBox, "");
+      setText(els.ollama, live && s ? triText(s.ollama_ok, "接続できる", "応答なし") : "-");
+      if (live && s) triMetric(els.ollamaBox, s.ollama_ok); else setMetric(els.ollamaBox, "");
+      setText(els.model, live && s && s.model ? s.model : "-");
+      setText(els.menu, live && s && s.menu ? (s.menu.first + " から " + s.menu.last + "(" + s.menu.count + "日分)") : "-");
+      // 本体(1台目)のメニュー名・残数との同期。古い2台目(menu_sync が無い)は「-」。取得できていて新しければ「同期中」、
+      // 使えないときは理由を出す(このときの会話は menu.json だけで、残数の話はしない)
+      const ms = live && s ? s.menu_sync : null;
+      let syncText = "-", syncState = "";
+      if (ms && ms.enabled === false) { syncText = "未使用(menu.json だけ)"; }
+      else if (ms && ms.enabled === true) {
+        const n = typeof ms.count === "number" ? ms.count : 0, ago = typeof ms.age_s === "number" ? Math.round(ms.age_s) + "秒前" : "時刻不明";
+        if (ms.usable === true) { syncText = "同期中(" + n + "品・データは" + ago + ")"; syncState = "ok"; }
+        else if (ms.ok === true) { syncText = ms.stale ? "データが古いため使っていません(" + ago + ")" : "メニューが空のため使っていません"; syncState = "warn"; }
+        else if (ms.ok === false) { syncText = "取得できません(" + (ms.error || "不明") + ")。menu.json だけを使っています"; syncState = "bad"; }
+        else { syncText = "まだ取得していません"; syncState = "warn"; }
+      }
+      setText(els.sync, syncText); setMetric(els.syncBox, syncState);
+      setText(els.checked, last && typeof last.checked_at === "number" ? new Date(last.checked_at * 1000).toLocaleTimeString("ja-JP") : "-");
+      const ro = typeof readOnlyAccount !== "undefined" && readOnlyAccount;
+      const stopDis = ro || els.stop.dataset.nkLocked === "1";
+      if (els.stop.disabled !== stopDis) els.stop.disabled = stopDis;
+      const testDis = busy || !!speakReason() || els.test.dataset.nkLocked === "1";
+      if (els.test.disabled !== testDis) els.test.disabled = testDis;
+      const acceptKnown = !!(live && s && typeof s.accept === "boolean");
+      const accDis = busy || !!blockReason() || !acceptKnown || els.acceptBtn.dataset.nkLocked === "1" || (acceptKnown && s.accept === false && !!state.estopEngaged);
+      if (els.acceptBtn.disabled !== accDis) els.acceptBtn.disabled = accDis;
+      setText(els.acceptBtn, acceptKnown && s.accept === false ? "受付を再開する" : "受付を停止する");
+      const on = acceptKnown ? (s.accept ? "true" : "false") : "false";
+      if (els.acceptBtn.getAttribute("aria-checked") !== on) els.acceptBtn.setAttribute("aria-checked", on);
+      renderLinks();
+      const why = blockReason();
+      let text;
+      if (msg && Date.now() < msgUntil) text = msg;
+      else if (why) text = why + "(止めるボタンは押せます)";
+      else if (last && last.legacy) text = "この版のiPad対話サーバーは、受付の切り替えと詳細な状態に未対応です(2台目の更新が必要です)";
+      else if (speakReason()) text = speakReason() + "(止めるボタンは押せます)";
+      else text = "操作できます";
+      setText(els.hint, text);
+    }
+    async function post(payload) {
+      try {
+        const res = await fetch("/api/talk/command", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        let d = null;
+        try { d = await res.json(); } catch (e2) { /* 本文がJSONでない */ }
+        if (!res.ok) return { ok: false, message: (d && d.message) || ("操作エラー(" + res.status + ")") };
+        return { ok: !(d && d.ok === false), message: (d && d.message) || "" };
+      } catch (e) {
+        return { ok: false, message: "通信エラー: サーバーに接続できません" };
+      }
+    }
+    async function act(payload, okText, ask) {
+      if (busy) return;
+      if (ask && !confirm(ask)) return;
+      busy = true; render();
+      const r = await post(payload);
+      busy = false;
+      say(r.ok ? (r.message || okText) : ("失敗: " + r.message), r.ok ? 3000 : 8000);
+      fetchTalk();
+    }
+    els.stop.addEventListener("click", async () => {
+      const r = await post({ cmd: "stop" });
+      say(r.ok ? "止めました" : ("止められませんでした: " + r.message), r.ok ? 3000 : 12000);
+      fetchTalk();
+    });
+    els.test.addEventListener("click", () => { if (!speakReason()) act({ cmd: "say_test" }, "テスト発話を送りました", TEST_CONFIRM_MSG); });
+    els.acceptBtn.addEventListener("click", () => {
+      const s = st();
+      if (!s || typeof s.accept !== "boolean") return;
+      const want = !s.accept;
+      act({ cmd: "accept", enabled: want }, want ? "受付を再開しました" : "受付を停止しました",
+        want ? "" : "受付を停止すると、iPadからの発話・生成の依頼が全て断られます。よろしいですか?");
+    });
+    async function fetchTalk() {
+      try {
+        const res = await fetch("/api/talk/state");
+        if (res.ok) { last = await res.json(); fetchFailed = false; }
+        else { last = null; fetchFailed = true; }
+      } catch (e) {
+        last = null; fetchFailed = true;
+      }
+      render();
+    }
+    NKField.poll(fetchTalk, 3000);
+    fetchTalk();
+  })();
+
+  // --- 【2026-12-01追加】腕ふり・呼びかけ時の頭の動きの設定。状態は /api/motion_actions(GET)、変更は POST(変えた項目だけ送る) ---
+  // 腕ふり=arm.control、頭の動き=head.control。保存するだけでモーターは動かさない(動かすのは behavior_director)。
+  (function () {
+    const $m = (id) => document.getElementById(id);
+    const els = { badge: $m("maBadge"), hint: $m("maHint") };
+    const FIELDS = [ { el: $m("maSwingStraight"), key: "arm_swing_straight" }, { el: $m("maSwingTurn"), key: "arm_swing_turn" }, { el: $m("maHeadAction"), key: "head_action" } ];
+    if (!els.badge || FIELDS.some((f) => !f.el)) return;
+    const HEAD_JA = { none: "動かさない", greet: "左右を見てお辞儀", bow: "お辞儀だけ", look: "左右を見回すだけ" };
+    let last = null, fetchFailed = false, msg = "", msgUntil = 0;
+    const hold = {};
+    function setText(el, t) { if (el.textContent !== t) el.textContent = t; }
+    function say(t, ms) { msg = t; msgUntil = Date.now() + (ms || 8000); render(); }
+    function blockReason() {
+      if (typeof readOnlyAccount !== "undefined" && readOnlyAccount) return "閲覧専用のアカウントです";
+      if (fetchFailed || !last) return "設定を取得できません";
+      return "";
+    }
+    function syncField(f, force) {
+      if (!last || last[f.key] === undefined || last[f.key] === null) return;
+      if (!force && Date.now() < (hold[f.key] || 0)) return;
+      NKField.set(f.el, last[f.key], force ? { force: true } : undefined);
+    }
+    function render() {
+      let badge, bcls;
+      if (fetchFailed || !last) { badge = "取得できません"; bcls = "sb-warn"; }
+      else if (last.valid === false) { badge = "設定ファイルが不正(初期値で動作)"; bcls = "sb-warn"; }
+      else { badge = last.arm_swing_straight ? "腕ふり あり" : "腕ふり なし"; bcls = last.arm_swing_straight ? "sb-ok" : "sb-mute"; }
+      setText(els.badge, badge); const bc = "sbadge " + bcls; if (els.badge.className !== bc) els.badge.className = bc;
+      FIELDS.forEach((f) => syncField(f, false));
+      const why = blockReason();
+      FIELDS.forEach((f) => { const want = !!why || f.el.dataset.nkLocked === "1"; if (f.el.disabled !== want) f.el.disabled = want; });
+      let text;
+      if (msg && Date.now() < msgUntil) text = msg;
+      else if (why) text = why;
+      else if (last && last.valid === false) text = (last.errors || []).join(" ") || "設定ファイルが不正です";
+      else text = "現在: 直進中の腕ふり=" + (last.arm_swing_straight ? "する" : "しない") + " / 旋回中の腕ふり=" + (last.arm_swing_turn ? "する" : "しない") + " / 呼びかけ時の頭=" + (HEAD_JA[last.head_action] || String(last.head_action));
+      setText(els.hint, text);
+    }
+    async function post(payload) {
+      try {
+        const res = await fetch("/api/motion_actions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        let d = null;
+        try { d = await res.json(); } catch (e2) { /* 本文がJSONでない */ }
+        if (!res.ok) return { ok: false, message: (d && d.message) || ("操作エラー(" + res.status + ")") };
+        return { ok: !(d && d.ok === false), message: (d && d.message) || "" };
+      } catch (e) {
+        return { ok: false, message: "通信エラー: サーバーに接続できません" };
+      }
+    }
+    FIELDS.forEach((f) => {
+      f.el.addEventListener("change", async () => {
+        if (blockReason()) { NKField.clean(f.el); syncField(f, true); render(); return; }
+        const want = f.el.type === "checkbox" ? f.el.checked : f.el.value;
+        const ask = f.key === "head_action" ? (want !== "none" ? "呼びかけるときに頭が動きます。周囲に人や物がありませんか?" : "")
+          : (want === true ? "移動中に腕が動きます。周囲に人や物がありませんか?" : "");
+        if (ask && !confirm(ask)) { NKField.clean(f.el); syncField(f, true); return; }
+        const r = await post({ [f.key]: want });
+        NKField.clean(f.el);
+        if (r.ok) { hold[f.key] = Date.now() + 3000; say("設定しました", 3000); }
+        else { hold[f.key] = 0; syncField(f, true); say("失敗: " + r.message, 8000); }
+        fetchMa();
+      });
+    });
+    async function fetchMa() {
+      try {
+        const res = await fetch("/api/motion_actions");
+        if (res.ok) { last = await res.json(); fetchFailed = false; }
+        else { last = null; fetchFailed = true; }
+      } catch (e) {
+        last = null; fetchFailed = true;
+      }
+      render();
+    }
+    NKField.guard(FIELDS.map((f) => f.el));
+    NKField.poll(fetchMa, 2000);
+    fetchMa();
+  })();
+  // --- 【2026-12-01追加】展示デモ(OCR画像の公開ページ /demo)。状態は /api/exhibit_demo(GET)、変更は POST({enabled} / {auto_off_min})。起動=demo.control、停止=demo.stop ---
+  (function () {
+    const $e = (id) => document.getElementById(id);
+    const els = { badge: $e("edBadge"), state: $e("edState"), lastOn: $e("edLastOn"), remain: $e("edRemain"), count: $e("edCount"), latest: $e("edLatest"),
+      url: $e("edUrl"), link: $e("edLink"), copy: $e("edCopyBtn"), auto: $e("edAutoOff"), start: $e("edStartBtn"), stop: $e("edStopBtn"), hint: $e("edHint") };
+    if (Object.keys(els).some((k) => !els[k])) return;
+    let last = null, fetchFailed = false, msg = "", msgUntil = 0, busy = false;
+    function setText(el, t) { if (el.textContent !== t) el.textContent = t; }
+    function say(t, ms) { msg = t; msgUntil = Date.now() + (ms || 8000); render(); }
+    function when(sec) { if (!sec) return "-"; const d = new Date(sec * 1000); return d.toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
+    function blockReason() {
+      if (typeof readOnlyAccount !== "undefined" && readOnlyAccount) return "閲覧専用のアカウントです";
+      if (fetchFailed || !last) return "状態を取得できません";
+      return "";
+    }
+    function render() {
+      const on = !!(last && last.enabled);
+      let badge, bcls;
+      if (fetchFailed || !last) { badge = "取得できません"; bcls = "sb-warn"; } else if (on) { badge = "起動中(公開中)"; bcls = "sb-ok"; } else { badge = "停止中"; bcls = "sb-mute"; }
+      setText(els.badge, badge); const bc = "sbadge " + bcls; if (els.badge.className !== bc) els.badge.className = bc;
+      setText(els.state, fetchFailed || !last ? "-" : (on ? "起動中" : "停止中"));
+      setText(els.lastOn, last ? when(last.last_on_at) : "-");
+      setText(els.remain, !last || !on ? "-" : (last.remaining_s === null || last.remaining_s === undefined ? "なし(止めるまで続く)" : Math.floor(last.remaining_s / 60) + "分" + (last.remaining_s % 60) + "秒"));
+      setText(els.count, !last || !on || last.image_count === null ? "-" : String(last.image_count) + "枚");
+      setText(els.latest, !last || !on ? "-" : when(last.latest_at));
+      const url = location.origin + ((last && last.path) || "/demo");
+      if (els.url.value !== url) els.url.value = url;
+      if (els.link.getAttribute("href") !== url) els.link.setAttribute("href", url);
+      if (last && document.activeElement !== els.auto && String(els.auto.value) !== String(last.auto_off_min)) NKField.set(els.auto, String(last.auto_off_min));
+      const why = blockReason();
+      els.start.disabled = !!why || busy; els.stop.disabled = !!why || busy || !on; els.auto.disabled = !!why || busy;
+      let text;
+      if (msg && Date.now() < msgUntil) text = msg;
+      else if (why) text = why;
+      else text = on ? "公開中です。見終わったら「停止する」を押してください。" : "停止中です(このURLを開くと「停止中」と表示されます)。";
+      setText(els.hint, text);
+    }
+    async function post(payload) {
+      busy = true; render();
+      try {
+        const res = await fetch("/api/exhibit_demo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        let d = null;
+        try { d = await res.json(); } catch (e2) { /* 本文がJSONでない */ }
+        if (!res.ok) return { ok: false, message: (d && d.message) || ("操作エラー(" + res.status + ")") };
+        return { ok: !(d && d.ok === false), message: (d && d.message) || "" };
+      } catch (e) {
+        return { ok: false, message: "通信エラー: サーバーに接続できません" };
+      } finally { busy = false; }
+    }
+    function minutes() { const n = parseInt(els.auto.value, 10); return Number.isFinite(n) && n >= 0 && n <= 1440 ? n : 0; }
+    els.start.addEventListener("click", async () => {
+      if (blockReason()) return;
+      if (!confirm("展示デモを起動します。起動している間、同じネットワークの誰でも、ログインなしでOCRの画像を見られます。よろしいですか?")) return;
+      const r = await post({ enabled: true, auto_off_min: minutes() });
+      say(r.ok ? "起動しました" : "失敗: " + r.message, r.ok ? 3000 : 8000); fetchEd();
+    });
+    els.stop.addEventListener("click", async () => {
+      if (blockReason()) return;
+      const r = await post({ enabled: false });
+      say(r.ok ? "停止しました" : "失敗: " + r.message, r.ok ? 3000 : 8000); fetchEd();
+    });
+    els.auto.addEventListener("change", async () => {
+      if (blockReason()) return;
+      const r = await post({ auto_off_min: minutes() });
+      NKField.clean(els.auto);
+      say(r.ok ? "自動で止める分数を設定しました" : "失敗: " + r.message, r.ok ? 3000 : 8000); fetchEd();
+    });
+    els.copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(els.url.value); say("URLをコピーしました", 3000); }
+      catch (e) { els.url.select(); say("コピーできませんでした。選択したURLを手動でコピーしてください", 6000); }
+    });
+    async function fetchEd() {
+      try {
+        const res = await fetch("/api/exhibit_demo");
+        if (res.ok) { last = await res.json(); fetchFailed = false; } else { last = null; fetchFailed = true; }
+      } catch (e) { last = null; fetchFailed = true; }
+      render();
+    }
+    NKField.guard([els.auto, els.url]);
+    NKField.poll(fetchEd, 3000);
+    fetchEd();
+  })();
 __ACCOUNTS_JS__
 __SHUTDOWN_JS__
 
@@ -2599,10 +3651,14 @@ MOBILE_HTML = """<!doctype html>
 <title>のこさへん - スマホ操作</title>
 <style>
   :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", sans-serif; background:#f2f5f3; color:#16211d;
-    --s1:4px; --s2:8px; --s3:12px; --s4:16px; --line:#d9e2dd; --mute:#566860; }
+    --s1:4px; --s2:8px; --s3:12px; --s4:16px; --line:#d9e2dd; --mute:#566860; --focus:#2b8a70; }
   * { box-sizing:border-box; }
   html, body { margin:0; }
-  body { background:#f2f5f3; font-size:14px; line-height:1.45; overflow-x:hidden; padding-bottom:env(safe-area-inset-bottom); }
+  body { background:#f2f5f3; font-size:14px; line-height:1.45; overflow-x:hidden; padding-bottom:env(safe-area-inset-bottom); -webkit-font-smoothing:antialiased; }
+  button, .logout-btn { transition:background-color .12s ease; }
+  :where(button, a, input, select):focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+  .estop-badge, input[type=number] { font-variant-numeric:tabular-nums; }
+  @media (prefers-reduced-motion:reduce) { *, *::before, *::after { transition:none !important; animation:none !important; } }
   header { padding:var(--s2) var(--s3); background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:var(--s2); flex-wrap:wrap; }
   .logo-title { display:flex; align-items:center; gap:var(--s2); }
   .logo-title img { height:28px; width:28px; border-radius:6px; }
@@ -2611,27 +3667,27 @@ MOBILE_HTML = """<!doctype html>
   #estopBar { position:sticky; top:0; z-index:1000; padding:var(--s2) var(--s3); background:#124739; box-shadow:0 2px 8px rgba(0,0,0,.3); }
   #estopBar .stop-btn { margin:0; border:2px solid #fff; }
   main { padding:var(--s3); display:flex; flex-direction:column; gap:var(--s3); max-width:480px; margin:0 auto; }
-  section { background:#fff; border:1px solid var(--line); border-radius:12px; padding:var(--s3) var(--s4); }
+  section { background:#fff; border:1px solid var(--line); border-radius:12px; padding:var(--s3) var(--s4); box-shadow:0 1px 2px rgba(18,71,57,.08); }
   h2 { margin:0 0 var(--s2); font-size:15px; }
-  .group-title { margin:var(--s2) var(--s1) 0; font-size:13px; font-weight:700; color:var(--mute); letter-spacing:.05em; }
-  .estop-badge { padding:3px 10px; border-radius:999px; font-weight:700; font-size:13px; max-width:100%; }
+  .group-title { margin:var(--s2) var(--s1) 0; font-size:13px; font-weight:600; color:var(--mute); }
+  .estop-badge { padding:3px 10px; border-radius:999px; font-weight:600; font-size:13px; max-width:100%; }
   .estop-ok { background:#e1f5ee; color:#0f6e56; }
   .estop-bad { background:#faece7; color:#993c1d; }
   .estop-policy { background:#fff3cd; color:#7a5b00; }
   .header-right { display:flex; align-items:center; gap:var(--s2); flex-wrap:wrap; }
   #accountLabel { font-size:13px; opacity:0.85; }
-  .logout-btn { padding:6px 10px; font-size:13px; border:1px solid rgba(255,255,255,0.5); border-radius:8px; background:transparent; color:#fff; cursor:pointer; min-height:32px; }
+  .logout-btn { padding:6px 10px; font-size:13px; border:1px solid rgba(255,255,255,0.5); border-radius:8px; background:transparent; color:#fff; cursor:pointer; min-height:44px; }
   .dpad { display:grid; grid-template-columns:repeat(3, minmax(0,84px)); grid-template-rows:repeat(3, 84px); gap:var(--s2); justify-content:center; margin:0 auto; }
   .dpad button { font-size:26px; border:0; border-radius:12px; background:#176b56; color:#fff; touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
   .dpad button:active, .dpad button.pressed { background:#0c4a3a; }
-  .stop-btn { width:100%; padding:16px; font-size:17px; font-weight:700; border:0; border-radius:12px; background:#a32d2d; color:#fff; }
+  .stop-btn { width:100%; padding:16px; min-height:56px; font-size:17px; font-weight:600; letter-spacing:.02em; border:0; border-radius:12px; background:#a32d2d; color:#fff; }
   .stop-btn.engaged { background:#5c1717; }
   .row { display:flex; gap:var(--s2); flex-wrap:wrap; margin-bottom:var(--s2); }
   .row label { flex:1 1 45%; font-size:13px; color:var(--mute); display:flex; flex-direction:column; gap:var(--s1); }
-  .row input { font-size:16px; padding:8px; border:1px solid #bccbc3; border-radius:8px; width:100%; }
-  .save-btn { width:100%; padding:12px; font-size:15px; font-weight:700; border:0; border-radius:12px; background:#176b56; color:#fff; }
+  .row input { font-size:16px; padding:8px; min-height:44px; border:1px solid #bccbc3; border-radius:8px; width:100%; }
+  .save-btn { width:100%; padding:12px; min-height:48px; font-size:15px; font-weight:600; border:0; border-radius:12px; background:#176b56; color:#fff; }
   .row .save-btn { flex:1 1 45%; width:auto; }
-  .hint { font-size:13px; color:var(--mute); margin-top:var(--s2); }
+  .hint { font-size:13px; line-height:1.55; color:var(--mute); margin-top:var(--s2); }
 </style>
 </head>
 <body>
@@ -2913,7 +3969,7 @@ __NK_FIELD_JS__
     if (!banner) {
       banner = document.createElement("div");
       banner.id = "estopWarning";
-      banner.style.cssText = "background:#a32d2d;color:#fff;padding:8px 10px;font-size:13px;font-weight:700;text-align:center;";
+      banner.style.cssText = "background:#a32d2d;color:#fff;padding:8px 10px;font-size:13px;font-weight:600;text-align:center;";
       document.body.insertBefore(banner, document.body.firstChild);
     }
     banner.textContent = message;
@@ -3336,6 +4392,14 @@ class FullDashboardNode(Node):
         # voice_bridgeのBGM API(GET/POST {bgm_url}/bgm)の中継先(2026-10-03追加)。
         # 空ならBGM操作UIは非表示。voice_bridge_url/utterance_log_urlと同じホストにすること。
         self.declare_parameter("bgm_url", "")
+        # 【2026-12-01追加】iPad対話サービス(2台目の ipad_talk/talk_server.py、既定ポート8200)の中継先。設定タブの「iPad対話」カードが使う。
+        # 空(既定)なら、カードは「未設定」と表示する。例: http://<2台目のアドレス>:8200。IPアドレスはコードに書かない。docs/jetson2_team_changes.md
+        self.declare_parameter("talk_server_url", "")
+        # iPadが実際に開くURL(Tailscale等のhttps。マイクにはhttpsが必要)。カードのリンク表示だけに使う。空なら talk_server_url と同じ。
+        self.declare_parameter("talk_public_url", "")
+        # 【2026-12-06追加】GET /api/menu_snapshot(メニュー名・残数の読み取り専用)を、ログインなしで読んでよい接続元IP(カンマ区切り)。
+        # ログイン済みの端末は、この一覧に無くても読める。それ以外は403。IPはコードに書かず、nokosahen.yaml に置く。docs/ipad_talk_menu_sync.md
+        self.declare_parameter("menu_snapshot_allow_ips", "127.0.0.1")
         # voice_bridgeの音声「全体ON/OFF」API(GET/POST {voice_master_url}/voice_master)の中継先(2026-10-09追加)。
         # 空ならbgm_urlと同じホストを使う(同じvoice_bridgeなので)。両方空なら全体ON/OFFのUIは非表示。
         self.declare_parameter("voice_master_url", "")
@@ -3351,6 +4415,8 @@ class FullDashboardNode(Node):
         self.declare_parameter("display_mode_file", _DISPLAY_MODE_FILE)   # iPad表示の現在のモードの保存先(再起動後も残す)
         self.declare_parameter("display_auto_near_m", 1.5)   # 自動切替で「近くに来た」とみなす距離[m](これより遠い人は無視)
         self.declare_parameter("display_auto_file", "~/.nokosahen_display_auto_face")   # 顔⇄アンケート自動切替のON/OFFの保存先
+        # 【2026-12-01追加】表示端末(/display に来たiPad)の名簿(端末ID・来た順の番号・名前・個別の表示モード)の保存先。秘密ではない設定。再起動後も番号を保つ。
+        self.declare_parameter("display_devices_file", "~/.nokosahen_display_devices.json")
         # 【2026-10-27追加】iPad表示 /display の「最初に1回だけ」のログイン。アカウント名・パスワードは厨房サイト(web_ui、8080)と同じものを、
         # web_ui_node.py と同じ仕組み(secrets_loader.resolve_password の web_ui / auth_password)で解決する。パスワードはここ・ログ・yamlに書かない
         # (config/secrets.local.yaml の web_ui: auth_password か、環境変数 NOKOSAHEN_WEB_UI_AUTH_PASSWORD)。display_auth_password は一時的な上書き用(通常は空のまま)。
@@ -3360,11 +4426,15 @@ class FullDashboardNode(Node):
         self.declare_parameter("survey_data_dir", "")
         # タブレットOCR(tablet_ocr_reader、1台目の8091)の管理API中継先(2026-10-09追加)。画質プロファイル切替・読み取り状況。空ならOCRカードは非表示。
         self.declare_parameter("ocr_admin_url", "http://127.0.0.1:8091")
+        # 展示デモ(OCR画像の公開ページ /demo。2026-12-01追加)の画像の置き場所。空=OCRの確認画像(ocr_admin_url)。フォルダを入れると、その直下の最新のjpg/png1枚(環境変数 NOKOSAHEN_EXHIBIT_DEMO_IMAGE_DIR でも可)
+        self.declare_parameter("exhibit_demo_image_dir", "")
         # 呼びかけ音声設定(2026-10-06追加): voice_bridgeの設定/実績APIの中継先。空なら設定ページ非表示。
         # voice_bridge_url/utterance_log_url/bgm_urlと同じホストにすること(アドレス変更時は4つ連動して直す)。
         self.declare_parameter("voice_settings_url", "")
         # 発話間隔の設定ファイル(behavior_directorのannounce_settings_fileと同じパスにすること)。
         self.declare_parameter("announce_settings_file", "~/.nokosahen_announce_settings.json")
+        # 腕ふり・呼びかけ時の頭の動きの設定ファイル(behavior_directorのmotion_actions_fileと同じパスにすること。秘密ではない設定。2026-12-01追加)。
+        self.declare_parameter("motion_actions_file", "~/.nokosahen_motion_actions.json")
         # 状況アナウンスの定義表(announce_nodeのannounce_events_fileと同じパスにすること、2026-10-13追加、docs/announcements.md)。
         self.declare_parameter("announce_events_file", "~/.nokosahen_announce_events.json")
         # 文化祭の出店紹介(announce_nodeのpr_intro_fileと同じパスにすること、2026-10-30追加、docs/announcements.md)。
@@ -3429,6 +4499,9 @@ class FullDashboardNode(Node):
         # 【2026-10-07】到着誤差(ロボット姿勢と目的地の差)の計測に使う。
         self.map_goal.robot_pose = self.robot_pose
         self.wall_escape = WallEscapeController(self)  # 【2026-10-22】「壁から離れる」ボタンと壁際の状態
+        self.head = HeadController(self)  # 【2026-12-01】頭(首)のモーターの操作カード。/nokosahen/head/command へ発行・/nokosahen/head/state を購読
+        self.motion_actions = MotionActionsStore(str(self.get_parameter("motion_actions_file").value))  # 【2026-12-01】腕ふり・頭の動きの設定(directorと同じファイル)
+        self.arm = ArmController(self)  # 【2026-11-20】腕(モーター)の操作カード。/nokosahen/arm/command へ発行・/nokosahen/arm/state を購読
         self.route_trail = RouteTrailController(self, self.robot_pose)
         self.scan = ScanController(self)
         self.camera = CameraPreviewController(self)
@@ -3504,6 +4577,7 @@ class FullDashboardNode(Node):
             self, str(self.get_parameter("schedule_file").value), self.behavior_tree, _TreeString, _TreeLazySub,
         )
         self.bgm = BgmProxy(str(self.get_parameter("bgm_url").value))
+        self.talk = TalkProxy(str(self.get_parameter("talk_server_url").value), str(self.get_parameter("talk_public_url").value))  # 【2026-12-01】iPad対話カード
         self.voice_master = VoiceMasterProxy(
             str(self.get_parameter("voice_master_url").value).strip()
             or str(self.get_parameter("bgm_url").value)
@@ -3533,6 +4607,8 @@ class FullDashboardNode(Node):
             self.display_hub = DisplayHub(
                 mode_file=str(self.get_parameter("display_mode_file").value),
                 auto_file=str(self.get_parameter("display_auto_file").value),
+                devices_file=str(self.get_parameter("display_devices_file").value),
+                talk_url_provider=lambda: talk_display_url(self.talk),   # 「iPad対話」モードで iframe に出すURL(talk_public_url、なければ talk_server_url の /start)
                 survey_store=SurveyStore(str(self.get_parameter("survey_data_dir").value).strip() or None),
                 customer_provider=self._display_customer,
                 menu_state_provider=lambda: self._menu_state,
@@ -3558,6 +4634,7 @@ class FullDashboardNode(Node):
         self.schedule.map_source = self.map_goal  # 動ける範囲の警告用(地図の範囲・機体の元の範囲)
         self.schedule.boundary_source = self.boundary
         self.ocr_admin = OcrAdminProxy(str(self.get_parameter("ocr_admin_url").value))
+        self.exhibit_demo = ExhibitDemo(self.ocr_admin, _demo_image_dir(self.get_parameter("exhibit_demo_image_dir").value))  # 【2026-12-01】既定は停止(メモリ上だけ)
         _vs_url = str(self.get_parameter("voice_settings_url").value)
         self.voice_settings = (
             VoiceSettingsController(
@@ -3597,6 +4674,10 @@ class FullDashboardNode(Node):
             teleop=self.teleop,
             map_goal=self.map_goal,
             wall_escape=self.wall_escape,
+            arm=self.arm,
+            head=self.head,
+            talk=self.talk,
+            motion_actions=self.motion_actions,
             scan=self.scan,
             camera=self.camera,
             camera_rear=self.camera_rear,
@@ -3642,6 +4723,7 @@ class FullDashboardNode(Node):
             announce_settings_html_getter=build_announce_settings_html,
             survey_admin=self.survey_admin,
             display_hub=self.display_hub,
+            menu_snapshot_allow_ips=str(self.get_parameter("menu_snapshot_allow_ips").value),
             display_auth_username=str(self.get_parameter("display_auth_username").value),
             display_auth_password=resolve_password(
                 self.get_logger(), "web_ui", "auth_password",
@@ -3649,6 +4731,7 @@ class FullDashboardNode(Node):
                 str(self.get_parameter("display_auth_username").value),
             ),
             ocr_admin=self.ocr_admin,
+            exhibit_demo=self.exhibit_demo,
             auth_username=str(self.get_parameter("auth_username").value),
             auth_password=resolve_password(
                 self.get_logger(), "full_dashboard", "auth_password",

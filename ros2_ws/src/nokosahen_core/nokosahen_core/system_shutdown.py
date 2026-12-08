@@ -91,7 +91,7 @@ def plan_steps(opts: Dict[str, bool]) -> List[str]:
         steps.append("2台目の音声(voice_bridge/BGM)を止める")
     steps.append("管理画面自身を止める")
     if opts.get("include_poweroff"):
-        steps.append("ラズパイ・2台目・1台目のOSを停止して電源を落とす")
+        steps.append("2台目・1台目のOSを停止して電源を落とす")
     return steps
 
 

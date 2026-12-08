@@ -45,7 +45,7 @@ class DefaultsTests(unittest.TestCase):
 
     def test_voice_query_tuning(self):
         t = vb.VOICE_QUERY_TUNING
-        self.assertEqual((t["speedScale"], t["pitchScale"], t["intonationScale"]), (0.76, -0.09, 2))
+        self.assertEqual((t["speedScale"], t["pitchScale"], t["intonationScale"]), (0.85, -0.04, 2))  # 2026-12-01: 班員の最新版(2026-11-30, Jetson2稼働中)の値に更新(旧 0.76 / -0.09)
         self.assertEqual((t["prePhonemeLength"], t["postPhonemeLength"]), (0.08, 0.12))
 
     def test_max_sentences_default(self):
@@ -93,7 +93,11 @@ class ProcessItemTests(unittest.TestCase):
     def setUp(self):
         self.calls = {"record": [], "update": [], "speak": []}
         self._orig = (vb.generate_with_ollama, vb.generate_utterance_from_context, vb.speak_voicevox,
-                      vb._record_utterance, vb._update_utterance, vb.voice_master, vb.MAX_SENTENCES)
+                      vb._record_utterance, vb._update_utterance, vb.voice_master, vb.MAX_SENTENCES,
+                      vb.VOICE_STREAMING)
+        # 2026-12-01: 既定はストリーミング発話(班員の2026-11-30版)。ここのテストは従来経路(_process_item_legacy)の確認なので切る。
+        # ストリーミング経路は test_team_20261130_import.py で確認する。
+        vb.VOICE_STREAMING = False
         self.master = self._Master()
         self.llm_text = "あ。い。う。え。"
         self.llm_fallback = None  # 生成のフォールバック理由(trace["fallback_reason"])
@@ -123,10 +127,11 @@ class ProcessItemTests(unittest.TestCase):
 
     def tearDown(self):
         (vb.generate_with_ollama, vb.generate_utterance_from_context, vb.speak_voicevox,
-         vb._record_utterance, vb._update_utterance, vb.voice_master, vb.MAX_SENTENCES) = self._orig
+         vb._record_utterance, vb._update_utterance, vb.voice_master, vb.MAX_SENTENCES,
+         vb.VOICE_STREAMING) = self._orig
 
     def run_item(self, item):
-        item = dict(item, enqueued_mono=0.0)
+        item = dict(item, enqueued_mono=1.0)  # 2026-12-01: 0.0 だと /stop_playback 用の初期値(0.0)以前の発話として捨てられる
         vb.SpeechQueue._process_item(item)
 
     def assert_full_path(self, spoken, kind):

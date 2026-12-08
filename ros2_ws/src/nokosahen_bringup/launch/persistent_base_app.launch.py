@@ -4,8 +4,9 @@ from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 # 【2026-08-05追加】Jetson 2台分散構成の「アプリ・表示系(Jetson B)」側。
 # 対になる persistent_base_control.launch.py の冒頭コメント参照(分散化の
@@ -34,6 +35,9 @@ def generate_launch_description():
     use_voice_node = LaunchConfiguration("use_voice_node")
     use_stage2_dashboard = LaunchConfiguration("use_stage2_dashboard")
     use_full_dashboard = LaunchConfiguration("use_full_dashboard")
+    use_arm_node = LaunchConfiguration("use_arm_node")
+    use_head_node = LaunchConfiguration("use_head_node")
+    head_serial_port = LaunchConfiguration("head_serial_port")
 
     return LaunchDescription(
         [
@@ -47,6 +51,13 @@ def generate_launch_description():
             # 同時にtrueにしないこと(どちらもポート8090を使う想定)。
             DeclareLaunchArgument("use_stage2_dashboard", default_value="true"),
             DeclareLaunchArgument("use_full_dashboard", default_value="false"),
+            # アーム(Arduino Uno)橋渡し。既定OFF(use_arm_node:=true のときだけ起動)。
+            # port等は params_file の arm_serial_node セクション(無ければ既定値)で指定。
+            DeclareLaunchArgument("use_arm_node", default_value="false"),
+            # 頭(首)のモーター(Arduino Uno 2台、Jetsonにつなぐ側が「主」)の橋渡し。既定OFF(use_head_node:=true のときだけ起動)。
+            # head_serial_port は /dev/serial/by-id/usb-Arduino_...-if00 のような固定名(既定は空=未接続のまま待機)。
+            DeclareLaunchArgument("use_head_node", default_value="false"),
+            DeclareLaunchArgument("head_serial_port", default_value=""),
             Node(
                 package="nokosahen_core",
                 executable="inventory_manager",
@@ -115,6 +126,24 @@ def generate_launch_description():
                 output="screen",
                 parameters=[params_file],
                 condition=IfCondition(use_full_dashboard),
+            ),
+            Node(
+                package="nokosahen_core",
+                executable="arm_serial_node",
+                name="arm_serial_node",
+                output="screen",
+                parameters=[params_file],
+                # use_head_node:=true のときは、head_serial_node が腕も同じ主Unoのシリアルで扱う(ポートの取り合いを避ける)
+                condition=IfCondition(PythonExpression(["'", use_arm_node, "' == 'true' and '", use_head_node, "' != 'true'"])),
+            ),
+            Node(
+                package="nokosahen_core",
+                executable="head_serial_node",
+                name="head_serial_node",
+                output="screen",
+                # port は起動引数 head_serial_port で渡す(空文字は YAML 解釈で None になるので、文字列型を明示する)
+                parameters=[params_file, {"port": ParameterValue(head_serial_port, value_type=str)}],
+                condition=IfCondition(use_head_node),
             ),
         ]
     )

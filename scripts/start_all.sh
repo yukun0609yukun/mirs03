@@ -19,6 +19,10 @@
 #   --dds-wired / --no-dds-wired  ROS通信を有線NICに限定する/しない(既定: full・manualは限定、nav_testはしない)
 #   --person-detector / --no-person-detector  人物検出(CPUを約半コア使う)を起動する/しない(既定: full・manualは起動、nav_testはしない)
 #   --rear-cameras / --no-rear-cameras  後ろ向きカメラ2台(左後ろ・右後ろ)の人物検出を起動する/しない(既定: 人物検出と同じ。カメラが無い構成は --no-rear-cameras)
+#   --head [ポート]       頭と腕のモーター(head_serial_node)を起動する(付けなければ起動しない)。ポート省略時は、主Uno(シリアル
+#                         3433030343635121C010)の /dev/serial/by-id/usb-Arduino_*_3433030343635121C010-if00 を探す(無い/複数なら中止)。
+#                         明示もできる: --head /dev/serial/by-id/... / --head socket://<2台目のIP>:5004。起動すると腕のノード(use_arm_node)は起動しない
+#                         (電源投入時の自動起動には、環境変数 NOKOSAHEN_HEAD_PORT か ~/.nokosahen_head_port。run_persistent_base_supervised.sh 参照)
 #   --wait <秒>           起動後の確認までの待ち時間(既定 75)
 #   --yes                 確認を省略する(fullで必須。SSH経由など対話できないとき)
 #   --dry-run             実行せず、何をするかだけ表示する
@@ -28,6 +32,7 @@
 #   bash ~/mirs2603_nokosahen/scripts/start_all.sh manual
 #   bash ~/mirs2603_nokosahen/scripts/start_all.sh full --yes --ocr
 #   bash ~/mirs2603_nokosahen/scripts/start_all.sh nav_test --dry-run
+#   bash ~/mirs2603_nokosahen/scripts/start_all.sh manual --head
 # 全停止は: bash ~/mirs2603_nokosahen/scripts/stop_everything.sh [--all]
 # 詳細は docs/startup.md。
 # 注意: リモートの pkill -f / pgrep -f は自分のコマンド文字列を巻き込む。パターンは 'recei[v]er' のように割ること。
@@ -36,10 +41,10 @@ set -u
 REPO="${REPO:-$HOME/mirs2603_nokosahen}"
 SCRIPTS="$REPO/scripts"
 
-usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; }
 
 MODE=""
-OCR=""; VOICE=""; DISPLAY_MODE=""; CLOCK=1; STOP_FIRST=1; SURVEY=""; DDS=""; PERSON=""; REAR=""; WAIT=75; YES=0; DRY=0
+OCR=""; VOICE=""; DISPLAY_MODE=""; CLOCK=1; STOP_FIRST=1; SURVEY=""; DDS=""; PERSON=""; REAR=""; WAIT=75; YES=0; DRY=0; HEAD=0; HEAD_PORT=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -60,6 +65,7 @@ while [ $# -gt 0 ]; do
     --rear-cameras) REAR=1 ;;
     --no-rear-cameras) REAR=0 ;;
     --wait) shift; WAIT="${1:-75}"; case "$WAIT" in ''|*[!0-9]*) echo "--wait は秒数(整数)"; exit 2 ;; esac ;;
+    --head) HEAD=1; case "${2:-}" in /*|socket://*) shift; HEAD_PORT="$1" ;; esac ;;
     --yes) YES=1 ;;
     --dry-run) DRY=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -83,8 +89,19 @@ if [ "$MODE" = "full" ] && [ "$YES" != "1" ] && [ "$DRY" != "1" ]; then
   exit 3
 fi
 
+# --head: ポートが省略されたときは、主Unoのby-idを探す。無い/複数なら、何も止めずに中止する(ドライランでは警告だけ)
+if [ "$HEAD" = "1" ] && [ -z "$HEAD_PORT" ]; then
+  # shellcheck source=head_port_resolve.sh
+  source "$SCRIPTS/head_port_resolve.sh"
+  if ! HEAD_PORT="$(nokosahen_resolve_head_port)"; then
+    if [ "$DRY" = "1" ]; then HEAD_PORT="<主Unoのby-idが見つかりません>"; echo "(dry-run) 警告: 主Unoのby-idが見つかりません(実行なら中止します)"
+    else echo "起動を中止します(--head のポートが決まりません)。"; exit 2; fi
+  fi
+fi
+
 BOOL() { [ "$1" = "1" ] && echo true || echo false; }
 LAUNCH_ARGS="use_full_dashboard:=true use_stage2_dashboard:=false use_survey_monitor:=$(BOOL "$SURVEY") use_person_target_detector:=$(BOOL "$PERSON") use_rear_cameras:=$(BOOL "${REAR:-$PERSON}")"
+[ "$HEAD" = "1" ] && LAUNCH_ARGS="$LAUNCH_ARGS use_head_node:=true head_serial_port:=$HEAD_PORT"
 
 say() { echo "[$(date +%T)] $*"; }
 run() { if [ "$DRY" = "1" ]; then echo "  (dry-run) $*"; else "$@"; fi; }
@@ -100,7 +117,7 @@ run_tail() { # run_tail <行数> <コマンド...>
 }
 
 say "== 起動設定 =="
-say "モード=$MODE  監視ループ引数='${SUP_ARG}'  音声(2台目)=$VOICE  OCR=$OCR  アンケート監視=$SURVEY  人物検出=$PERSON  ROS有線限定=$DDS  腹部画面=${DISPLAY_MODE:-そのまま}  時計合わせ=$CLOCK  先に全停止=$STOP_FIRST"
+say "モード=$MODE  監視ループ引数='${SUP_ARG}'  音声(2台目)=$VOICE  OCR=$OCR  アンケート監視=$SURVEY  人物検出=$PERSON  ROS有線限定=$DDS  腹部画面=${DISPLAY_MODE:-そのまま}  時計合わせ=$CLOCK  先に全停止=$STOP_FIRST  頭・腕=$([ "$HEAD" = "1" ] && echo "$HEAD_PORT" || echo "なし(NOKOSAHEN_HEAD_PORT があれば監視ループが追加)")"
 say "launch引数: $LAUNCH_ARGS"
 
 # 1) 時計(2台目・ラズパイを1台目に合わせる。失敗しても続行)

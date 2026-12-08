@@ -1,3 +1,4 @@
 requests
 sounddevice
 soundfile
+pykakasi

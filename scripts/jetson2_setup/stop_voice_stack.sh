@@ -13,6 +13,7 @@ kill_port() {
   if [ -n "$pid" ]; then echo "port $port pid=$pid を停止"; kill "$pid"; else echo "port $port: 待受なし"; fi
 }
 kill_port 8100
+kill_port "${TALK_PORT:-8200}"   # 【2026-12-01】iPad対話サーバ(talk_server、班員作成)も止める。Ollama/VOICEVOXは --all のときだけ
 if [ "${1:-}" = "--all" ]; then
   kill_port 11434
   docker stop voicevox 2>/dev/null && echo "voicevox 停止" || echo "voicevox: コンテナ無し/停止済み"

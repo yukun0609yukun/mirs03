@@ -438,6 +438,11 @@ class InstrumentationTests(Base):
         self.assertEqual(row["fallback_reason"], "error")
 
     def test_length_trim_and_max_chars(self):
+        # 2026-12-01: 班員のストリーミング版は、先頭2文に達した時点で受信を打ち切るため trimmed フラグが立たない(話す内容は同じ)。
+        # このテストは従来経路(全文生成→切り詰め)の trimmed を確かめるので、従来経路で実行する。
+        orig_stream = vb.VOICE_STREAMING
+        vb.VOICE_STREAMING = False
+        self.addCleanup(setattr, vb, "VOICE_STREAMING", orig_stream)
         self.svc.ollama_body = {"response": "一つ目の文です。二つ目の文です。三つ目はとちゅ", "done_reason": "length"}
         row = self.speak_and_wait(ctx())
         self.assertIsNone(row["fallback_reason"])

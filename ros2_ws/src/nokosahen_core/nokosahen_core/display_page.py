@@ -1,6 +1,6 @@
 """iPad表示の画面HTML(`/display`)。Pythonの文字列として持つ(dashboard_common.py / schedule_page.py などと同じ流儀)。docs/ipad_display.md。
 
-1枚のページが5つのモード(customer / survey / inventory / ocrtest / face)を持ち、サーバ(1台目)の現在のモードを
+1枚のページが6つのモード(customer / survey / inventory / ocrtest / face / talk)を持ち、サーバ(1台目)の現在のモードを
 `GET /display/api/state` で1秒おきに読んで、中身を切り替える。URLは固定(人がURLを変えない)。
 
 **横向き(landscape)が既定・本命**。本番の12.9インチも、テスト用の11インチも、横向きに付ける。縦向きは「崩れない程度のフォールバック」。
@@ -23,6 +23,13 @@
     画面いっぱいに出す。iframe に隔離するので、このページの id・グローバル変数・CSS(`html,body{overflow:hidden}` など)・ポーリングと衝突しない。
     iframe は face モードに入ったときだけ作り、出るときに取り除く(顔の requestAnimationFrame / setTimeout も一緒に止まる)。
     状態のポーリング・ログイン切れで読み込み直す処理・接続状態の表示・画面ロック防止は、親のページがそのまま続ける。
+  - iPad対話(talk。2026-12-01): 2台目の talk_server の `/start`(状態の `talk.url`)を、画面いっぱいの `<iframe>` で出す(マイク用に allow="microphone")。
+    iframe は talk モードに入ったときだけ作り、出るときに取り除く。親のページはポーリングを続けるので、管理画面で別のモードに戻せば自動で戻る
+    (遷移ではなく埋め込みにした理由)。talk_server は X-Frame-Options / frame-ancestors を付けない(確認済み)。この画面のCSPの frame-src には、
+    サーバーが検証した送り元だけを足す(display_routes.csp_with_frame)。
+  - 端末の区別(2026-12-01): localStorage の `nk_dev_id`(ランダムな文字列。使えなければ sessionStorage、それも使えなければこの読み込みの間だけ)を、
+    状態の取得(`?dev=`)と回答中の通知(`device`)に付ける。サーバーが「1台目・2台目…」と番号をつけ、管理画面で端末ごとにモードを指定できる。
+    状態の `mode` は、その端末に表示するモード(指定がなければ全体のモード)。
 """
 from __future__ import annotations
 
@@ -48,7 +55,7 @@ _TEMPLATE = r"""<!doctype html>
 <meta name="theme-color" content="#0f2e24">
 <link rel="manifest" href="/display/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/display/icon.png">
-<title>のこさへん 頭部ディスプレイ</title>
+<title>のこさへん - 頭部ディスプレイ</title>
 <style>
 :root{
   --app-w:100vw; --app-h:100vh;
@@ -63,8 +70,8 @@ _TEMPLATE = r"""<!doctype html>
   --t-s:max(13px,calc(var(--u) * 1.6)); --t-m:max(15px,calc(var(--u) * 2.3)); --t-l:calc(var(--u) * 3.2);
   --t-xl:calc(var(--u) * 5.2); --t-hero:calc(var(--u) * 8);
   --tap:max(56px,calc(var(--u) * 7));
-  --g0:#0f2e24; --g1:#124739; --g2:#176b56; --ink:#16211d; --muted:#53635c;
-  --bg:#eef2f4; --surface:#fff; --line:#c9d3d8; --accent:#0d6b58; --accent-soft:#d5ece5; --hi:#f2b43c; --warn:#b4432d;
+  --g0:#0f2e24; --g1:#124739; --g2:#176b56; --ink:#16211d; --muted:#566860;
+  --bg:#f2f5f3; --surface:#fff; --line:#d9e2dd; --accent:#0d6b58; --accent-soft:#d5ece5; --hi:#f2b43c; --warn:#b4432d;
   --cols:1; --k:1; --numsz:calc(var(--u) * 14 * var(--k)); --nmsz:calc(var(--u) * 3.4 * var(--k));
 }
 @supports (height:100dvh){ :root{ --app-h:100dvh; } }
@@ -78,7 +85,7 @@ button:focus-visible,input:focus-visible{outline:4px solid var(--hi);outline-off
 .view{position:fixed;inset:0;display:none;flex-direction:column;
   padding:calc(var(--pad) + var(--sat)) calc(var(--pad) + var(--sar)) calc(var(--pad) + var(--sab)) calc(var(--pad) + var(--sal))}
 body[data-mode=customer] #v-customer,body[data-mode=survey] #v-survey,
-body[data-mode=inventory] #v-inventory,body[data-mode=ocrtest] #v-ocr,body[data-mode=loading] #v-loading,body[data-mode=face] #v-face{display:flex}
+body[data-mode=inventory] #v-inventory,body[data-mode=ocrtest] #v-ocr,body[data-mode=loading] #v-loading,body[data-mode=face] #v-face,body[data-mode=talk] #v-talk{display:flex}
 body[data-mode=customer] #v-customer{display:grid}
 body[data-mode=survey],body[data-mode=inventory]{background:var(--bg)}
 body[data-mode=ocrtest]{background:#17181a}
@@ -86,6 +93,10 @@ body[data-mode=ocrtest]{background:#17181a}
 body[data-mode=face]{background:#fff}
 #v-face{padding:0;background:#fff}
 #v-face iframe{position:absolute;inset:0;width:100%;height:100%;border:0;display:block;background:#fff}
+/* ---- talk(iPad対話。2台目の talk_server のページをiframeで画面いっぱいに出す。親の余白は付けない) ---- */
+body[data-mode=talk]{background:#fff}
+#v-talk{padding:0;background:#fff}
+#v-talk iframe{position:absolute;inset:0;width:100%;height:100%;border:0;display:block;background:#fff}
 
 /* ---- 接続状態(右下。つながらないときだけ) ---- */
 #conn{position:fixed;right:calc(var(--u) * 2 + var(--sar));bottom:calc(var(--u) * 1.5 + var(--sab));z-index:50;
@@ -96,6 +107,7 @@ body[data-mode=ocrtest] #conn{display:none}
   background:rgba(20,30,26,.78);color:#fff;border-radius:99px;padding:.25em 1em;font-size:max(13px,calc(var(--u) * 1.8));font-weight:700;white-space:nowrap}
 body[data-mode=ocrtest] #rotate{display:none}
 body[data-mode=face] #rotate{display:none}
+body[data-mode=talk] #rotate{display:none}
 /* ?debug=1 のとき、どのモードでも左上に判定結果を出す */
 #dbg{position:fixed;left:8px;top:8px;z-index:90;pointer-events:none;color:#9fe;background:rgba(0,0,0,.72);padding:4px 8px;border-radius:6px;
   font:12px/1.4 var(--mono);white-space:pre}
@@ -110,13 +122,13 @@ body[data-mode=face] #rotate{display:none}
   grid-template-areas:"bar cards" "status cards" "promote cards" "announce cards"}
 .cbar{grid-area:bar;display:flex;align-items:center;gap:var(--gap);margin-bottom:var(--gap)}
 .cbar img{width:calc(var(--u) * 6.5);height:calc(var(--u) * 6.5);border-radius:calc(var(--u) * 1.4)}
-.cbar h1{margin:0;font-size:calc(var(--u) * 4.6);font-weight:800}
+.cbar h1{margin:0;font-size:calc(var(--u) * 4.6);font-weight:700}
 .cbar .clock{margin-left:auto;font-size:calc(var(--u) * 3.4);font-variant-numeric:tabular-nums;opacity:.85}
 .cstatus{grid-area:status;min-height:0;overflow:hidden;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:calc(var(--u) * 2.4);
   padding:calc(var(--u) * 4);border-radius:calc(var(--u) * 2.5);background:var(--g1)}
 .cstatus .ic{flex:none;width:calc(var(--u) * 15);height:calc(var(--u) * 15);border-radius:50%;display:grid;place-items:center;background:#fff;color:var(--g2)}
 .cstatus .ic svg{width:60%;height:60%}
-.cstatus .tt{font-size:calc(var(--u) * 6.4);font-weight:900;line-height:1.2;text-wrap:balance}
+.cstatus .tt{font-size:calc(var(--u) * 6.4);font-weight:700;line-height:1.2;text-wrap:balance}
 .cstatus .dd{margin-top:calc(var(--u) * 1.2);font-size:calc(var(--u) * 3.6);opacity:.9;line-height:1.35}
 .cstatus[data-tone=warn]{background:#6b2b17}.cstatus[data-tone=warn] .ic{color:#b4432d}
 .cstatus[data-tone=info]{background:#1c4d63}.cstatus[data-tone=info] .ic{color:#1c4d63}
@@ -134,18 +146,18 @@ body[data-mode=face] #rotate{display:none}
 .cstatus[data-tone=caution]{animation:nkpulse 2.4s ease-in-out infinite}
 @media (prefers-reduced-motion:reduce){.cstatus[data-tone=caution]{animation:none}}
 #promote{grid-area:promote;margin-top:var(--gap);padding:calc(var(--u) * 1.6) calc(var(--u) * 2.4);border-radius:calc(var(--u) * 2);background:#ffce54;color:#4a2e00;
-  font-size:calc(var(--u) * 2.8);font-weight:800;text-align:left;line-height:1.35}
+  font-size:calc(var(--u) * 2.8);font-weight:700;text-align:left;line-height:1.35}
 #cards{grid-area:cards;min-height:0;display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));grid-auto-rows:minmax(0,1fr);gap:var(--gap)}
 .card{background:#fff;color:var(--ink);border-radius:var(--r);padding:calc(var(--u) * 1.8) calc(var(--u) * 2.4);
   display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,.18)}
 /* 縦中央寄せ。はみ出すときは下へはみ出す(justify-content:center だと上が切れて品名が見えなくなる) */
 .card>:first-child{margin-top:auto}.card>:last-child{margin-bottom:auto}
-.card .nm{font-size:var(--nmsz);font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.card .rm{font-size:var(--numsz);font-weight:900;line-height:1.05;color:var(--g2);font-variant-numeric:tabular-nums}
+.card .nm{font-size:var(--nmsz);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .rm{font-size:var(--numsz);font-weight:700;line-height:1.05;color:var(--g2);font-variant-numeric:tabular-nums}
 .card .rm small{font-size:max(12px,calc(var(--numsz) * .3));font-weight:600;margin-left:.3em;color:var(--ink)}
 .card .bar{margin-top:calc(var(--u) * 1);height:calc(var(--u) * 1.2);border-radius:99px;background:#e4ebe7;overflow:hidden}
 .card .bar i{display:block;height:100%;border-radius:99px;background:var(--g2)}
-.card .lb{margin-top:calc(var(--u) * .6);font-size:var(--t-m);font-weight:800;min-height:1.2em}
+.card .lb{margin-top:calc(var(--u) * .6);font-size:var(--t-m);font-weight:700;min-height:1.2em}
 .card.low .rm,.card.low .lb{color:#c07a00}.card.low .bar i{background:#e0a418}
 .card.out .rm,.card.out .lb{color:#9a3f1d}.card.out .bar i{background:#9a3f1d}.card.out{opacity:.88}
 /* 横向きの並べ方(JS が #cards[data-lay] に入れる): h=品名と数字を横に並べる(品数が少ない・1列)、v=品名の下に数字(2〜3列)、v2=v で品名を2行まで */
@@ -166,12 +178,12 @@ body[data-mode=face] #rotate{display:none}
   padding:calc(var(--pad) + var(--sat)) calc(var(--pad) + var(--sar)) calc(var(--pad) + var(--sab)) calc(var(--pad) + var(--sal))}
 #v-survey #idle{justify-content:center;cursor:pointer;display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);grid-template-rows:auto auto auto auto;
   grid-template-areas:"tag go" "h go" "note go" "cnt go";align-content:center;column-gap:calc(var(--u) * 5);row-gap:calc(var(--u) * 3)}
-#idle .tag{grid-area:tag;font-family:var(--mono);font-size:var(--t-s);letter-spacing:.12em;color:var(--muted)}
-#idle h1{grid-area:h;margin:0;font-weight:900;letter-spacing:-.01em;font-size:calc(var(--u) * 8.2);line-height:1.2;white-space:pre-line}
+#idle .tag{grid-area:tag;font-family:var(--mono);font-size:var(--t-m);letter-spacing:.06em;color:var(--muted)}
+#idle h1{grid-area:h;margin:0;font-weight:700;letter-spacing:-.01em;font-size:calc(var(--u) * 8.2);line-height:1.2;white-space:pre-line}
 #idle .note{grid-area:note;font-size:calc(var(--u) * 3);color:var(--muted)}
-#idle .idlecount{grid-area:cnt;justify-self:start;background:var(--accent-soft);color:var(--accent);font-weight:900;font-size:calc(var(--u) * 2.8);padding:calc(var(--u) * .8) calc(var(--u) * 2.4);border-radius:999px}
+#idle .idlecount{grid-area:cnt;justify-self:start;background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:calc(var(--u) * 2.8);padding:calc(var(--u) * .8) calc(var(--u) * 2.4);border-radius:999px}
 #idle .go{grid-area:go;align-self:center;justify-self:center;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:calc(var(--u) * 2);
-  background:var(--accent);color:#fff;font-weight:900;font-size:calc(var(--u) * 3.6);line-height:1.3;
+  background:var(--accent);color:#fff;font-weight:700;font-size:calc(var(--u) * 3.6);line-height:1.3;
   width:calc(var(--u) * 36);height:calc(var(--u) * 36);border-radius:50%;animation:pulse 2.4s ease-in-out infinite}
 #idle .go b{display:grid;place-items:center;width:calc(var(--u) * 9);height:calc(var(--u) * 9);border-radius:50%;background:#fff;color:var(--accent);font-size:calc(var(--u) * 5)}
 @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(13,107,88,.45)}50%{box-shadow:0 0 0 calc(var(--u) * 1.8) rgba(13,107,88,0)}}
@@ -183,7 +195,7 @@ body[data-mode=face] #rotate{display:none}
 .stop .bubble{margin-left:auto;background:#fff;border:3px solid var(--line);border-radius:calc(var(--u) * 1.6);padding:calc(var(--u) * .6) calc(var(--u) * 1.8);font-weight:700;font-size:var(--t-m)}
 .qwrap{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);grid-template-rows:minmax(0,1fr) auto;
   grid-template-areas:"q a" "q e";column-gap:calc(var(--u) * 5);row-gap:calc(var(--u) * 1.2);align-items:center}
-.qlabel{grid-area:q;margin:0;font-weight:900;font-size:calc(var(--u) * 5.8);line-height:1.3}
+.qlabel{grid-area:q;margin:0;font-weight:700;font-size:calc(var(--u) * 5.8);line-height:1.3}
 .tiles{grid-area:a;--n:5;display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:minmax(var(--tap),1fr);gap:calc(var(--u) * 1.4);padding:4px;align-self:center;
   height:min(100%,calc(var(--n) * var(--u) * 14.5));overflow-y:auto}
 .tile{min-height:var(--tap);padding:calc(var(--u) * 1.2) calc(var(--u) * 2.6);border-radius:calc(var(--u) * 2);background:#fff;border:3px solid var(--line);
@@ -205,7 +217,7 @@ body[data-mode=face] #rotate{display:none}
 .scale{grid-area:a;display:grid;grid-template-columns:repeat(var(--n),1fr);gap:calc(var(--u) * 1.6);align-self:stretch}
 .scale .tile{flex-direction:column;justify-content:center;text-align:center;gap:calc(var(--u) * 1.2);min-height:calc(var(--u) * 34);padding:calc(var(--u) * 1.2) 6px;font-family:var(--mono);font-size:calc(var(--u) * 5.4)}
 .scale svg{width:calc(var(--u) * 12);height:auto}
-.ends{grid-area:e;display:flex;justify-content:space-between;font-size:calc(var(--u) * 3);color:var(--ink);font-weight:900;padding:0 4px}
+.ends{grid-area:e;display:flex;justify-content:space-between;font-size:calc(var(--u) * 3);color:var(--ink);font-weight:700;padding:0 4px}
 /* 各段階の色(1=赤 … 5=緑。選ぶと濃くなる) */
 .scale .tile{border-width:3px}
 .scale .tile[data-v="1"]{background:#ffe3e3;color:#9c1c1c;border-color:#f5b0b0}
@@ -228,12 +240,12 @@ body[data-mode=face] #rotate{display:none}
 .btn:disabled{opacity:.35}
 .btn.danger{color:var(--warn);border-color:var(--warn)}
 #done{justify-content:center;align-items:center;text-align:center;gap:calc(var(--u) * 2.4)}
-#done .ok{width:calc(var(--u) * 14);height:calc(var(--u) * 14);border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;font-size:calc(var(--u) * 7);font-weight:900}
-#done h2{margin:0;font-weight:900;font-size:calc(var(--u) * 6.4)}
+#done .ok{width:calc(var(--u) * 14);height:calc(var(--u) * 14);border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;font-size:calc(var(--u) * 7);font-weight:700}
+#done h2{margin:0;font-weight:700;font-size:calc(var(--u) * 6.4)}
 #done p{margin:0;color:var(--ink);font-weight:700;font-size:var(--t-l)}
-#done .count{background:var(--accent);color:#fff;font-weight:900;font-size:calc(var(--u) * 3.2);padding:calc(var(--u) * 1.2) calc(var(--u) * 3.2);border-radius:999px;box-shadow:0 5px 0 #0a5545}
+#done .count{background:var(--accent);color:#fff;font-weight:700;font-size:calc(var(--u) * 3.2);padding:calc(var(--u) * 1.2) calc(var(--u) * 3.2);border-radius:999px;box-shadow:0 5px 0 #0a5545}
 #done .tapback{color:var(--muted);font-size:var(--t-m);font-weight:700;margin-top:calc(var(--u) * .8)}
-#condbar{position:absolute;left:calc(var(--pad) + var(--sal));bottom:calc(var(--u) * 1 + var(--sab));font-family:var(--mono);font-size:var(--t-s);color:var(--muted);opacity:.7}
+#condbar{position:absolute;left:calc(var(--pad) + var(--sal));bottom:calc(var(--u) * 1 + var(--sab));font-family:var(--mono);font-size:var(--t-s);font-weight:600;color:var(--muted)}
 #adminHit{position:absolute;top:0;right:0;width:calc(var(--u) * 9);height:calc(var(--u) * 9);z-index:5}
 /* ダイアログ。横向きは、キーボードが下半分を隠すので上寄せにする */
 .sheet{position:fixed;inset:0;background:rgba(16,32,42,.55);display:grid;place-items:start center;z-index:60;padding:calc(var(--u) * 3 + var(--sat)) calc(var(--u) * 2) calc(var(--u) * 2)}
@@ -254,7 +266,7 @@ body[data-mode=face] #rotate{display:none}
 /* ---- inventory(残数入力。スタッフ用)。横向き: 左=メニュー一覧、右=選んだ品の数字入力(テンキー) ---- */
 #v-inventory{background:var(--bg);color:var(--ink);gap:calc(var(--u) * 1.6)}
 .ihead{display:flex;align-items:center;gap:var(--gap);flex:0 0 auto}
-.ihead h1{margin:0;font-size:calc(var(--u) * 4.6);font-weight:900}
+.ihead h1{margin:0;font-size:calc(var(--u) * 4.6);font-weight:700}
 .ihead .who{margin-left:auto;display:flex;align-items:center;gap:calc(var(--u) * 1.4);font-size:var(--t-m);color:var(--muted)}
 #istate{flex:0 0 auto;font-size:var(--t-m);color:var(--muted);min-height:0}
 #istate:empty{display:none}
@@ -265,7 +277,7 @@ body[data-mode=face] #rotate{display:none}
 .irow.dirty{border-color:var(--hi)}
 .irow.sel{border-color:var(--accent);background:var(--accent-soft)}
 .irow .l1{display:flex;flex-wrap:nowrap;align-items:baseline;gap:calc(var(--u) * 1.6)}
-.irow .nm{font-size:calc(var(--u) * 3.4);font-weight:900;flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.irow .nm{font-size:calc(var(--u) * 3.4);font-weight:700;flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .irow .cur{flex:none;white-space:nowrap;font-size:calc(var(--u) * 2.6);color:var(--muted);font-variant-numeric:tabular-nums}
 .irow .cur .ini{display:none}
 .irow .cur b{font-size:calc(var(--u) * 4.2);color:var(--ink)}
@@ -276,17 +288,17 @@ body[data-mode=face] #rotate{display:none}
 #ipane{min-height:0;background:#fff;border-radius:var(--r);padding:calc(var(--u) * 2.4);display:grid;gap:calc(var(--u) * 1.4);
   grid-template-columns:minmax(0,3fr) minmax(0,1.25fr);grid-template-rows:auto auto minmax(0,1fr) auto;grid-template-areas:"pn pn" "pv pv" "keys side" "ph ph"}
 #ipName{grid-area:pn;display:flex;align-items:baseline;gap:calc(var(--u) * 2);flex-wrap:wrap}
-#ipName b{font-size:calc(var(--u) * 4.2);font-weight:900}#ipName span{font-size:calc(var(--u) * 2.6);color:var(--muted);font-variant-numeric:tabular-nums}
+#ipName b{font-size:calc(var(--u) * 4.2);font-weight:700}#ipName span{font-size:calc(var(--u) * 2.6);color:var(--muted);font-variant-numeric:tabular-nums}
 #ipVal{grid-area:pv;display:flex;align-items:baseline;justify-content:flex-end;gap:calc(var(--u) * 1.4);padding:calc(var(--u) * .6) calc(var(--u) * 2.4);border:3px solid var(--line);border-radius:calc(var(--u) * 1.4);
-  font-family:var(--mono);font-weight:800;font-size:calc(var(--u) * 8.4);line-height:1.15;font-variant-numeric:tabular-nums}
+  font-family:var(--mono);font-weight:700;font-size:calc(var(--u) * 8.4);line-height:1.15;font-variant-numeric:tabular-nums}
 #ipVal small{font-family:var(--f);font-size:calc(var(--u) * 2.8);font-weight:600;color:var(--muted)}
 #ipVal.dirty{border-color:var(--hi);background:#fff8e6}#ipVal.idle{color:#8b9a94}
 #ipKeys{grid-area:keys;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(4,minmax(var(--tap),1fr));gap:calc(var(--u) * 1.2);min-height:0}
 #ipSide{grid-area:side;display:grid;grid-template-rows:repeat(4,minmax(var(--tap),1fr)) minmax(var(--tap),1.7fr);gap:calc(var(--u) * 1.2);min-height:0}
-.ikey{border-radius:calc(var(--u) * 1.4);background:var(--bg);border:3px solid var(--line);font-family:var(--mono);font-weight:800;font-size:calc(var(--u) * 4.4);font-variant-numeric:tabular-nums}
+.ikey{border-radius:calc(var(--u) * 1.4);background:var(--bg);border:3px solid var(--line);font-family:var(--mono);font-weight:700;font-size:calc(var(--u) * 4.4);font-variant-numeric:tabular-nums}
 .ikey:active{background:#dde5e9}
 .ikey.st{background:var(--accent-soft);border-color:#b9dccf;color:var(--accent);font-size:calc(var(--u) * 3.4)}
-.ikey.go{background:var(--accent);border-color:var(--accent);color:#fff;font-family:var(--f);font-size:calc(var(--u) * 3.6);font-weight:900}
+.ikey.go{background:var(--accent);border-color:var(--accent);color:#fff;font-family:var(--f);font-size:calc(var(--u) * 3.6);font-weight:700}
 .ikey:disabled{opacity:.3}
 #ipHint{grid-area:ph;font-size:var(--t-s);color:var(--muted);min-height:1.3em}#ipHint.err{color:var(--warn);font-weight:700}
 /* メニュー編集(inventory の中のもうひとつの状態)。右の入力パネルは上寄せ(下半分はiPadのキーボードが隠すので、入力欄とボタンは上に置く) */
@@ -297,21 +309,21 @@ body[data-mode=face] #rotate{display:none}
 #v-inventory[data-edit=on] .irow .nm{flex:1 1 100%;white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
 #v-inventory[data-edit=on] .irow .cur{flex:1 1 100%;white-space:normal}
 #v-inventory[data-edit=on] .irow .l2,#v-inventory[data-edit=on] .irow .hint{display:none!important}
-.irow.addrow{justify-content:center;align-content:center;text-align:center;font-weight:900;font-size:calc(var(--u) * 3.2);color:var(--accent);border:3px dashed var(--accent);background:transparent}
+.irow.addrow{justify-content:center;align-content:center;text-align:center;font-weight:700;font-size:calc(var(--u) * 3.2);color:var(--accent);border:3px dashed var(--accent);background:transparent}
 .irow.addrow.sel{background:var(--accent-soft)}
 .irow.addrow.full{opacity:.4;cursor:default}
 #epane{min-height:0;overflow-y:auto;background:#fff;border-radius:var(--r);padding:calc(var(--u) * 2.4);display:grid;gap:calc(var(--u) * 1.5);align-content:start;grid-auto-rows:min-content;
   -webkit-user-select:text;user-select:text}
 #epane .eh{display:flex;align-items:baseline;gap:calc(var(--u) * 2);flex-wrap:wrap}
-#epane .eh b{font-size:calc(var(--u) * 3.6);font-weight:900}#epane .eh span{font-size:calc(var(--u) * 2.4);color:var(--muted);font-variant-numeric:tabular-nums}
-#epane label{display:grid;gap:calc(var(--u) * .6);font-weight:800;font-size:var(--t-m)}
+#epane .eh b{font-size:calc(var(--u) * 3.6);font-weight:700}#epane .eh span{font-size:calc(var(--u) * 2.4);color:var(--muted);font-variant-numeric:tabular-nums}
+#epane label{display:grid;gap:calc(var(--u) * .6);font-weight:700;font-size:var(--t-m)}
 #epane input{font:inherit;font-weight:700;font-size:max(18px,calc(var(--u) * 3.4));min-height:var(--tap);padding:calc(var(--u) * .8) calc(var(--u) * 1.6);border-radius:calc(var(--u) * 1.4);
   border:3px solid var(--line);background:#fff;color:var(--ink);width:100%;-webkit-user-select:text;user-select:text;-webkit-appearance:none;appearance:none}
 #epane input:focus{border-color:var(--accent);outline:none}
 #epane input.bad{border-color:var(--warn)}
 #epane .eact{display:flex;gap:calc(var(--u) * 1.6)}
 #epane .eact .btn{flex:1 1 0;margin:0;min-width:0}
-#eMsg{font-size:var(--t-m);color:var(--muted);min-height:1.4em}#eMsg.err{color:var(--warn);font-weight:700}#eMsg.ok{color:var(--accent);font-weight:800}
+#eMsg{font-size:var(--t-m);color:var(--muted);min-height:1.4em}#eMsg.err{color:var(--warn);font-weight:700}#eMsg.ok{color:var(--accent);font-weight:700}
 #epane .enote{font-size:var(--t-s);color:var(--muted);line-height:1.5}
 
 /* ---- ocrtest(模擬POS。実物の長さ[mm]で描く。--mm = 1mmが何CSS pxか)。画面の中央に、本物の7インチ端末と同じ縦向き・同じ実寸で置く ---- */
@@ -379,10 +391,10 @@ html[data-orient=portrait] .irow .hint.err{color:var(--warn);font-weight:700}
 html[data-orient=portrait] .irow .l1{flex-wrap:wrap}html[data-orient=portrait] .irow .nm{flex:1 1 40%}
 html[data-orient=portrait] .irow .cur{font-size:calc(var(--u) * 3);white-space:normal}html[data-orient=portrait] .irow .cur .ini{display:inline}
 html[data-orient=portrait] .irow .cur b{font-size:calc(var(--u) * 5)}
-html[data-orient=portrait] .irow .st{flex:none;min-width:var(--tap);min-height:var(--tap);padding:0 calc(var(--u) * 1.2);border-radius:calc(var(--u) * 1.4);background:var(--accent-soft);color:var(--accent);font-weight:900;font-size:calc(var(--u) * 2.8);font-variant-numeric:tabular-nums}
+html[data-orient=portrait] .irow .st{flex:none;min-width:var(--tap);min-height:var(--tap);padding:0 calc(var(--u) * 1.2);border-radius:calc(var(--u) * 1.4);background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:calc(var(--u) * 2.8);font-variant-numeric:tabular-nums}
 html[data-orient=portrait] .irow .st:active{background:#b9dccf}
-html[data-orient=portrait] .irow input{flex:1 1 0;width:0;min-width:0;min-height:var(--tap);text-align:center;font-family:var(--mono);font-weight:800;font-size:calc(var(--u) * 4.4);border:3px solid var(--line);border-radius:calc(var(--u) * 1.4);background:#fff;color:var(--ink);-webkit-user-select:text;user-select:text}
-html[data-orient=portrait] .irow .go{flex:none;min-height:var(--tap);padding:0 calc(var(--u) * 2.4);border-radius:calc(var(--u) * 1.4);background:var(--accent);color:#fff;font-weight:900;font-size:calc(var(--u) * 2.8)}
+html[data-orient=portrait] .irow input{flex:1 1 0;width:0;min-width:0;min-height:var(--tap);text-align:center;font-family:var(--mono);font-weight:700;font-size:calc(var(--u) * 4.4);border:3px solid var(--line);border-radius:calc(var(--u) * 1.4);background:#fff;color:var(--ink);-webkit-user-select:text;user-select:text}
+html[data-orient=portrait] .irow .go{flex:none;min-height:var(--tap);padding:0 calc(var(--u) * 2.4);border-radius:calc(var(--u) * 1.4);background:var(--accent);color:#fff;font-weight:700;font-size:calc(var(--u) * 2.8)}
 html[data-orient=portrait] .irow .go:disabled{opacity:.3}
 html[data-orient=portrait] #istate{min-height:1.3em}
 html[data-orient=portrait] #epane{position:fixed;z-index:40;left:calc(var(--pad) + var(--sal));right:calc(var(--pad) + var(--sar));top:calc(var(--pad) + var(--sat) + var(--u) * 9);
@@ -458,6 +470,9 @@ html[data-orient=portrait] #istate:empty{display:block}
 
 <!-- face(中身の iframe は face モードに入ったときだけ JS が作る) -->
 <section class="view" id="v-face"></section>
+
+<!-- talk(中身の iframe は talk モードに入ったときだけ JS が作る) -->
+<section class="view" id="v-talk"></section>
 
 <!-- ocrtest -->
 <section class="view" id="v-ocr"><div id="mockwrap"><div id="mock" aria-label="模擬POS"></div></div><div id="ocrnote" hidden></div></section>
@@ -599,6 +614,25 @@ function nkOcrGeometry(vw, vh, ppmm, fit, rot, mx, my, shrink) {
 
   /* =========================== 状態の取得(ポーリング) =========================== */
   var state = null, lastOk = 0, failCount = 0, pollTimer = null, polling = false, mode = "loading";
+  /* 端末ID: ブラウザごとのランダムな文字列(英数字と-_だけ、16〜64文字。サーバーも同じ規則で確かめる)。localStorage → sessionStorage → この読み込みの間だけ */
+  function newDevId() {
+    var a = "", cs = "abcdefghijklmnopqrstuvwxyz0123456789", i;
+    try {
+      var u = new Uint8Array(24); window.crypto.getRandomValues(u);
+      for (i = 0; i < u.length; i++) a += cs.charAt(u[i] % cs.length);
+    } catch (e) { a = ""; for (i = 0; i < 24; i++) a += cs.charAt(Math.floor(Math.random() * cs.length)); }
+    return a;
+  }
+  var devId = (function () {
+    var ok = function (v) { return typeof v === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(v); };
+    var stores = [];
+    try { stores.push(window.localStorage); } catch (e) {}
+    try { stores.push(window.sessionStorage); } catch (e) {}
+    for (var i = 0; i < stores.length; i++) { try { var v = stores[i].getItem("nk_dev_id"); if (ok(v)) return v; } catch (e) {} }
+    var n = newDevId();
+    for (var j = 0; j < stores.length; j++) { try { stores[j].setItem("nk_dev_id", n); break; } catch (e) {} }
+    return n;
+  })();
   function setConn() {
     var bad = lastOk && (Date.now() - lastOk > 8000);
     $("conn").hidden = !(bad || (!lastOk && failCount >= 3));
@@ -612,7 +646,7 @@ function nkOcrGeometry(vw, vh, ppmm, fit, rot, mx, my, shrink) {
   function poll() {
     if (polling) return;
     polling = true;
-    var q = (mode === "ocrtest" && ocr && ocr.seq) ? "?seen=" + ocr.seq : "";
+    var q = "?dev=" + encodeURIComponent(devId) + ((mode === "ocrtest" && ocr && ocr.seq) ? "&seen=" + ocr.seq : "");
     var ctl = ("AbortController" in window) ? new AbortController() : null;
     var to = setTimeout(function () { if (ctl) ctl.abort(); }, 6000);
     fetch("/display/api/state" + q, {cache: "no-store", signal: ctl ? ctl.signal : undefined})
@@ -632,8 +666,10 @@ function nkOcrGeometry(vw, vh, ppmm, fit, rot, mx, my, shrink) {
     if (window.NK_BUILD && d.build && d.build !== window.NK_BUILD) { location.reload(); return; }   /* 画面のプログラムが更新された */
     state = d;
     var m = d.mode;
-    if (m !== "customer" && m !== "survey" && m !== "inventory" && m !== "ocrtest" && m !== "face") return;
+    if (m !== "customer" && m !== "survey" && m !== "inventory" && m !== "ocrtest" && m !== "face" && m !== "talk") return;
+    if (m === "talk" && !(d.talk && typeof d.talk.url === "string" && /^https?:[/][/]/i.test(d.talk.url))) return;   /* URLが無い・http(s)でないときは、今の表示のまま */
     if (m !== mode) { leaveMode(mode); mode = m; body.setAttribute("data-mode", m); enterMode(m); }
+    if (m === "talk") talkSync(d.talk.url);
     if (m === "customer") renderCustomer(d.customer);
     else if (m === "inventory") renderInventory(d.customer);
     else if (m === "survey") surveyState(d);
@@ -644,6 +680,26 @@ function nkOcrGeometry(vw, vh, ppmm, fit, rot, mx, my, shrink) {
     if (m === "survey") { surveyLeave(); }
     if (m === "inventory") { invLeave(); }
     if (m === "face") { faceLeave(); }
+    if (m === "talk") { talkLeave(); }
+  }
+  /* iPad対話: iframe を作る/取り除く。URLが変わったら読み込み直す(同じURLのときは触らない=対話の途中を壊さない) */
+  function talkSync(url) {
+    var host = $("v-talk"), f = host.firstChild;
+    if (f && f.getAttribute("data-url") === url) return;
+    if (!f) {
+      f = document.createElement("iframe");
+      f.id = "talkFrame";
+      f.title = "iPad対話";
+      f.setAttribute("allow", "microphone; autoplay");
+      f.setAttribute("referrerpolicy", "no-referrer");
+      host.appendChild(f);
+    }
+    f.setAttribute("data-url", url);
+    f.src = url;
+  }
+  function talkLeave() {
+    var host = $("v-talk");
+    while (host.firstChild) { host.removeChild(host.firstChild); }
   }
   /* 顔: iframe を作る/取り除く。取り除くと顔のアニメーション(requestAnimationFrame・タイマー)も止まる */
   function faceEnter() {
@@ -1105,7 +1161,7 @@ function nkOcrGeometry(vw, vh, ppmm, fit, rot, mx, my, shrink) {
   function post(url, obj) {
     return fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(obj), credentials: "same-origin"});
   }
-  function hook(event) { post("/display/api/survey/session", {event: event, condition: store.condition || ""}).catch(function () {}); }
+  function hook(event) { post("/display/api/survey/session", {event: event, condition: store.condition || "", device: devId}).catch(function () {}); }
   function showSv(id) { ["idle", "ask", "done"].forEach(function (s) { $(s).hidden = s !== id; }); }
   function todayCount() {
     var today = new Date().toDateString();
@@ -1146,7 +1202,7 @@ function nkOcrGeometry(vw, vh, ppmm, fit, rot, mx, my, shrink) {
     var qs = S.questions, q = qs[idx];
     $("dots").innerHTML = qs.map(function (_, i) { return '<i class="' + (i <= idx ? "on" : "") + '"></i>'; }).join("");
     $("qno").textContent = (idx + 1) + " / " + qs.length;
-    $("bubble").textContent = idx === qs.length - 1 ? "ラスト！" : "あと" + (qs.length - idx) + "問！";
+    $("bubble").textContent = idx === qs.length - 1 ? "ラスト" : "あと" + (qs.length - idx) + "問";
     var w = $("qwrap"); w.textContent = "";
     w.className = "qwrap" + (q.type === "scale" ? " is-scale" : "");
     var h = document.createElement("h2"); h.className = "qlabel"; h.textContent = q.label; w.appendChild(h);
@@ -1359,14 +1415,14 @@ _LOGIN_TEMPLATE = r"""<!doctype html>
 <meta name="theme-color" content="#0f2e24">
 <link rel="manifest" href="/display/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/display/icon.png">
-<title>のこさへん 頭部ディスプレイ ログイン</title>
+<title>のこさへん - 頭部ディスプレイのログイン</title>
 <style>
 :root{
   --app-w:100vw; --app-h:100vh;
   --u:calc(min(var(--app-w),var(--app-h)) / 100);
   --sat:env(safe-area-inset-top,0px); --sar:env(safe-area-inset-right,0px); --sab:env(safe-area-inset-bottom,0px); --sal:env(safe-area-inset-left,0px);
   --f:"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans CJK JP","Noto Sans JP","Yu Gothic UI",system-ui,-apple-system,sans-serif;
-  --g0:#0f2e24; --g1:#124739; --g2:#176b56; --ink:#16211d; --muted:#53635c; --line:#c9d3d8; --accent:#0d6b58; --warn:#b4432d; --hi:#f2b43c;
+  --g0:#0f2e24; --g1:#124739; --g2:#176b56; --ink:#16211d; --muted:#566860; --line:#d9e2dd; --accent:#0d6b58; --warn:#b4432d; --hi:#f2b43c;
   --tap:max(56px,calc(var(--u) * 7));
 }
 @supports (height:100dvh){ :root{ --app-h:100dvh; } }
@@ -1379,17 +1435,17 @@ button,input{font:inherit}
   padding:calc(var(--u) * 6 + var(--sat)) calc(var(--u) * 5 + var(--sar)) calc(var(--u) * 3 + var(--sab)) calc(var(--u) * 5 + var(--sal))}
 .brand{display:flex;flex-direction:column;gap:calc(var(--u) * 2.4);padding-top:calc(var(--u) * 4)}
 .brand img{width:calc(var(--u) * 16);height:calc(var(--u) * 16);border-radius:calc(var(--u) * 3)}
-.brand h1{margin:0;font-size:calc(var(--u) * 5.6);font-weight:900;line-height:1.25}
+.brand h1{margin:0;font-size:calc(var(--u) * 5.6);font-weight:700;line-height:1.25}
 .brand p{margin:0;font-size:calc(var(--u) * 2.8);line-height:1.6;opacity:.88}
 form{background:#fff;color:var(--ink);border-radius:calc(var(--u) * 2.6);padding:calc(var(--u) * 3.4);display:grid;gap:calc(var(--u) * 2);box-shadow:0 6px 24px rgba(0,0,0,.28)}
-form h2{margin:0;font-size:calc(var(--u) * 3.4);font-weight:900}
-label{display:grid;gap:calc(var(--u) * .7);font-weight:800;font-size:max(15px,calc(var(--u) * 2.3))}
+form h2{margin:0;font-size:calc(var(--u) * 3.4);font-weight:700}
+label{display:grid;gap:calc(var(--u) * .7);font-weight:700;font-size:max(15px,calc(var(--u) * 2.3))}
 input{font-size:max(18px,calc(var(--u) * 3.2));min-height:var(--tap);padding:calc(var(--u) * .8) calc(var(--u) * 1.8);border-radius:calc(var(--u) * 1.4);border:3px solid var(--line);
   background:#fff;color:var(--ink);width:100%;-webkit-appearance:none;appearance:none}
 input:focus{border-color:var(--accent);outline:none}
-button{min-height:var(--tap);border:0;border-radius:calc(var(--u) * 1.6);background:var(--accent);color:#fff;font-weight:900;font-size:calc(var(--u) * 3.2);cursor:pointer}
+button{min-height:var(--tap);border:0;border-radius:calc(var(--u) * 1.6);background:var(--accent);color:#fff;font-weight:700;font-size:calc(var(--u) * 3.2);cursor:pointer}
 button:disabled{opacity:.45}
-#msg{min-height:1.5em;font-size:max(14px,calc(var(--u) * 2.2));color:var(--muted)}#msg.err{color:var(--warn);font-weight:800}
+#msg{min-height:1.5em;font-size:max(14px,calc(var(--u) * 2.2));color:var(--muted)}#msg.err{color:var(--warn);font-weight:700}
 /* 縦向き(フォールバック): 1列 */
 html[data-orient=portrait] .wrap{grid-template-columns:minmax(0,1fr);row-gap:calc(var(--u) * 3);padding-top:calc(var(--u) * 4 + var(--sat))}
 html[data-orient=portrait] .brand{flex-direction:row;align-items:center;padding-top:0}

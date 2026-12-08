@@ -1714,6 +1714,25 @@ class PreviewState:
                 self._processed_jpeg = None
                 self._processed_at = 0.0
 
+    # 【2026-12-01追加】展示デモ(/demo)用: 1つのスロットの加工の途中経過(元の映像→切り出し→白黒→拡大・補正→二値化→数字の切り分け)。
+    # 認識の動作は変えない(preprocess_for_ocr/segment_digitsと同じ関数・同じ順で別に作り直すだけ)。閲覧中だけrun_loopが作る。
+    def update_stages(self, payload: Optional[Dict]) -> None:
+        with self._lock:
+            self._stages = payload
+            self._stages_at = time.time() if payload is not None else 0.0
+
+    def snapshot_stages(self) -> Optional[Dict]:
+        with self._lock:
+            return getattr(self, "_stages", None)
+
+    def discard_stages_if_stale(self, max_age_sec: float) -> None:
+        with self._lock:
+            if getattr(self, "_stages", None) is None:
+                return
+            if time.time() - getattr(self, "_stages_at", 0.0) > max_age_sec:
+                self._stages = None
+                self._stages_at = 0.0
+
     def seconds_since_viewed(self) -> float:
         with self._lock:
             if self._last_viewed_at <= 0.0:
@@ -2467,6 +2486,17 @@ def make_preview_handler(state: PreviewState, config_path: Optional[str], dashbo
                     return
                 self._send(200, jpeg, "image/jpeg")
                 return
+            if self.path.split("?", 1)[0] == "/api/stages.json":
+                # 【2026-12-01追加】展示デモ用。見ていない間に放置された古い途中経過は閲覧開始の前に破棄する(processed.jpgと同じ)
+                if state.seconds_since_viewed() > _PREVIEW_IDLE_TIMEOUT_SEC:
+                    state.discard_stages_if_stale(8.0)
+                state.mark_viewed()
+                payload = state.snapshot_stages()
+                if payload is None:
+                    self._send(404, b"{}", "application/json")
+                    return
+                self._send(200, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+                return
             if self.path == "/api/readings.json":
                 body = json.dumps(state.snapshot_readings(), ensure_ascii=False).encode("utf-8")
                 self._send(200, body, "application/json; charset=utf-8")
@@ -2663,6 +2693,57 @@ def _build_processed_montage(cv2, tiles, scale_factor: float, tile_width: int = 
         return None
     ok, jpeg = cv2.imencode(".jpg", np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 70])
     return jpeg.tobytes() if ok else None
+
+
+STAGE_KEYS = ("frame", "crop", "gray", "enlarge", "binary", "digits")
+STAGE_MAX_WIDTH = 640
+
+
+def digit_boxes(cv2, binary_img) -> List[Tuple[int, int, int, int]]:
+    """segment_digitsと同じ条件(外側の輪郭・高さが30%以上)で、1文字ずつの枠(x,y,w,h)を左から並べて返す(表示用)。"""
+    contours, _ = cv2.findContours(cv2.bitwise_not(binary_img), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    h_img = binary_img.shape[0]
+    boxes = [cv2.boundingRect(c) for c in contours]
+    boxes = [b for b in boxes if b[3] >= h_img * 0.3]
+    boxes.sort(key=lambda b: b[0])
+    return boxes
+
+
+def build_stage_images(cv2, frame, roi: Roi, scale_factor: float = 2.0, enhance=None) -> List[Tuple[str, "np.ndarray"]]:
+    """1つのスロットの、認識までの加工の途中の画像を返す [(key, 画像)]。実際の処理(crop_roi / preprocess_for_ocr / segment_digits)
+    と同じ関数・同じ順で作る(認識の動作は変えない。見せるための再計算)。
+      frame=元の映像(切り出し枠つき) / crop=切り出し / gray=グレー化 / enlarge=拡大(+画質補正。enhance有効時は自動レベル・CLAHE・アンシャープ) /
+      binary=大津の二値化(認識に渡す画像) / digits=1文字ずつの枠(Edge TPU版が実際に行う切り分け)。"""
+    h, w = frame.shape[0], frame.shape[1]
+    crop = crop_roi(cv2, frame, roi)
+    boxed = frame.copy()
+    cv2.rectangle(boxed, (int(roi.x1 * w), int(roi.y1 * h)), (int(roi.x2 * w), int(roi.y2 * h)), (0, 200, 0), max(2, w // 200))
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    if enhance is not None and cq is not None and enhance.enabled:
+        big = cq.enhance_gray_for_ocr(cv2, np, gray, scale_factor, enhance)
+    else:
+        big = cv2.resize(gray, None, fx=scale_factor, fy=scale_factor, interpolation=cv2.INTER_CUBIC)
+    _, thresh = cv2.threshold(big, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    marked = cv2.cvtColor(thresh, cv2.COLOR_GRAY2BGR)
+    for x, y, bw, bh in digit_boxes(cv2, thresh):
+        cv2.rectangle(marked, (x, y), (x + bw - 1, y + bh - 1), (0, 160, 0), max(1, thresh.shape[1] // 120))
+    return [("frame", boxed), ("crop", crop), ("gray", gray), ("enlarge", big), ("binary", thresh), ("digits", marked)]
+
+
+def encode_stage_payload(cv2, images, slot: str, label: str, value, scale_factor: float) -> Optional[Dict]:
+    """build_stage_imagesの結果を、JSONで返せる形(各段階のJPEGをbase64)にする。幅は STAGE_MAX_WIDTH までに縮小(拡大はしない)。"""
+    import base64
+    stages = []
+    for key, img in images:
+        h, w = img.shape[:2]
+        if w > STAGE_MAX_WIDTH:
+            img = cv2.resize(img, (STAGE_MAX_WIDTH, max(1, int(h * STAGE_MAX_WIDTH / w))), interpolation=cv2.INTER_AREA)
+            h, w = img.shape[:2]
+        ok, jpeg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if not ok:
+            return None
+        stages.append({"key": key, "w": int(w), "h": int(h), "jpeg": base64.b64encode(jpeg.tobytes()).decode("ascii")})
+    return {"slot": slot, "label": label, "value": value, "scale": float(scale_factor), "at": time.time(), "stages": stages}
 
 
 # 確認用ダッシュボードへ何秒アクセスが無かったら「見ている人がいない」とみなすか、
@@ -3231,8 +3312,10 @@ def run_loop(config: Dict) -> None:
                 collect_processed = preview_state is not None and (
                     preview_state.seconds_since_viewed() <= _PREVIEW_IDLE_TIMEOUT_SEC
                     or preview_state.snapshot_processed() is None
+                    or preview_state.snapshot_stages() is None
                 )
                 processed_tiles: List[Tuple[str, "np.ndarray"]] = []
+                stage_pick = None   # 展示デモ用に、最初のスロット1つだけ(slot, roi, 倍率)
                 shown_scale = initial_scale_factor
                 any_valid_read = False
                 cycle_confirmed: Dict[str, Optional[int]] = {}
@@ -3251,6 +3334,8 @@ def run_loop(config: Dict) -> None:
                             processed_tiles.append(
                                 (slot, preprocess_for_ocr(cv2, crop, scale_factor, enhance))
                             )
+                            if stage_pick is None:
+                                stage_pick = (slot, cycle_rois[slot], scale_factor)
                         value = recognize_digits(cv2, crop, recognizer, scale_factor, enhance)
 
                     entry = slot_info.get(slot, {})
@@ -3356,6 +3441,14 @@ def run_loop(config: Dict) -> None:
                     preview_state.update_processed(
                         _build_processed_montage(cv2, processed_tiles, shown_scale)
                     )
+                if preview_state is not None and stage_pick is not None and frame is not None:
+                    try:   # 展示デモ用の見せるだけの再計算。失敗しても認識には影響させない
+                        sp_slot, sp_roi, sp_scale = stage_pick
+                        preview_state.update_stages(encode_stage_payload(
+                            cv2, build_stage_images(cv2, frame, sp_roi, sp_scale, enhance), sp_slot,
+                            str(slot_info.get(sp_slot, {}).get("name") or sp_slot), cycle_confirmed.get(sp_slot), sp_scale))
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(f"加工の途中経過の作成に失敗(継続します): {exc}")
             except Exception as exc:  # noqa: BLE001
                 # 1周期分の処理がどこで失敗してもループ自体は止めない
                 # (person_target_detector.py等、他ノードと同じ縮退方針)。

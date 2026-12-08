@@ -147,6 +147,55 @@ class OcrAdminProxy:
             return 502, b""
         return 200, data
 
+    # 【2026-12-01追加】展示デモ用: 1スロットの加工の途中経過(OCRの /api/stages.json。各段階のJPEGがbase64で入っている)をまとめて取る。
+    # OCR側は見ている間だけ作る(取りに行くと「閲覧中」になる)ので、呼ぶのは展示デモが起動中のときだけ(呼び出し側の責任)。
+    STAGE_KEYS = ("frame", "crop", "gray", "enlarge", "binary", "digits")
+    MAX_STAGES_BYTES = 4_000_000
+    MAX_STAGE_IMAGE_BYTES = 800_000
+
+    def get_stages(self) -> Tuple[int, Optional[Dict[str, Any]]]:
+        """(HTTPステータス, {"slot","label","value","stages":[{"key","w","h","data"(JPEGのbytes)}]})。取れない・形が違うときは (404か502, None)。
+        未知の段階名・JPEGでない画像・大きすぎる画像は捨てる(段階は STAGE_KEYS の順に並べ直す)。"""
+        import base64
+        if not self.configured:
+            return 404, None
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.base_url + "/api/stages.json", method="GET"), timeout=self.timeout_s) as res:
+                raw = res.read(self.MAX_STAGES_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            return (404 if exc.code == 404 else 502), None
+        except Exception:  # noqa: BLE001
+            return 502, None
+        if len(raw) > self.MAX_STAGES_BYTES:
+            return 502, None
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            return 502, None
+        if not isinstance(body, dict) or not isinstance(body.get("stages"), list):
+            return 502, None
+        by_key: Dict[str, Dict[str, Any]] = {}
+        for st in body["stages"]:
+            if not isinstance(st, dict) or st.get("key") not in self.STAGE_KEYS or st["key"] in by_key:
+                continue
+            try:
+                data = base64.b64decode(str(st.get("jpeg", "")), validate=True)
+            except Exception:  # noqa: BLE001
+                continue
+            w, h = st.get("w"), st.get("h")
+            if (not data or len(data) > self.MAX_STAGE_IMAGE_BYTES or data[:3] != b"\xff\xd8\xff"
+                    or isinstance(w, bool) or isinstance(h, bool) or not isinstance(w, int) or not isinstance(h, int)
+                    or not 0 < w <= 4096 or not 0 < h <= 4096):
+                continue
+            by_key[st["key"]] = {"key": st["key"], "w": w, "h": h, "data": data}
+        stages = [by_key[k] for k in self.STAGE_KEYS if k in by_key]
+        if not stages:
+            return 404, None
+        v = body.get("value")
+        return 200, {"slot": str(body.get("slot", ""))[:20], "label": str(body.get("label", ""))[:20],
+                     "value": v if isinstance(v, (int, float)) and not isinstance(v, bool) else None, "stages": stages}
+
     @staticmethod
     def _fail(text: str) -> Dict[str, Any]:
         return {"ok": False, "configured": True, "error": text, "message": text}

@@ -2,7 +2,11 @@
 # Jetson #2 の音声スタック(Ollama + VOICEVOX Engine + voice_bridge)を起動する。sudo不要・冪等。
 #   使い方: bash ~/start_voice_stack.sh        (起動済みのものは何もしない)
 #   停止:   bash ~/stop_voice_stack.sh   (voice_bridgeだけ。Ollama/VOICEVOXも止めるなら --all)
-# 起動順: ollama serve -> docker voicevox -> voice_bridge(0.0.0.0:8100)
+# 起動順: ollama serve -> docker voicevox -> voice_bridge(0.0.0.0:8100) -> BGM自動停止 -> talk_server(iPad対話、8200)
+# 【2026-12-01】班員の最新版(2026-11-30、third_party/team_ipad_voice_2026-11-30/start_voice_stack.sh)を取り込み:
+#   Ollama既定モデル qwen2.5:7b / VOICEVOXのスレッド数 / 起動後のBGM自動停止 / talk_server(iPad対話)の起動 を追加。
+#   班員版にあった「pipewire固定の export」「stopの既定でOllama/VOICEVOXも止める」は、こちらの既存の仕組み(下のデバイス選択、
+#   stop_voice_stack.sh の --all)を優先して取り込んでいない。
 # BGM: ~/bgm の音楽(wav/flac/ogg/mp3)をvoice_bridgeが流し、発話中は自動で音量を下げる(BGM_*で調整、POST /bgmで実行中も変更可)。
 # 音量(2026-10-09): 発話倍率/BGM通常/BGM発話中は ~/.nokosahen_voice_levels.json(ダッシュボードの「音量」カード or
 #   POST /voice_levels)が最優先。ファイルが無いときだけ環境変数 SPEECH_VOLUME/BGM_VOLUME/BGM_DUCK_VOLUME、
@@ -21,7 +25,16 @@ OLLAMA_BIN="${OLLAMA_BIN:-$HOME/ollama/bin/ollama}"
 VENV="${VENV:-$HOME/nokosahen_venv}"
 BRIDGE="${BRIDGE:-$HOME/mirs2603_nokosahen/voice_bridge/voice_bridge.py}"
 AUDIO_ENV="$HOME/.nokosahen_audio.env"
-MODEL="${OLLAMA_MODEL:-gemma2:2b}"
+MODEL="${OLLAMA_MODEL:-qwen2.5:7b}"   # 2026-12-01: 班員版の既定(旧 gemma2:2b)。ウォームアップとtalk_serverが使う
+# iPad対話サーバ(talk_server)の置き場。リポジトリの ipad_talk を優先し、無ければ班員の配置 ~/ipad_talk を使う。
+TALK_DIR="${TALK_DIR:-$HOME/mirs2603_nokosahen/ipad_talk}"
+[ -f "$TALK_DIR/talk_server.py" ] || TALK_DIR="$HOME/ipad_talk"
+TALK_ENABLED="${TALK_ENABLED:-1}"            # 0 で talk_server を起動しない
+# 本体(1台目、有線)のメニュー名・残数を読むURL(2026-12-06。docs/ipad_talk_menu_sync.md)。環境変数で上書きできる。
+# 空にする(TALK_MENU_SOURCE_URL= で起動)と、同期せず従来どおり menu.json だけを使う。1台目の許可IP(menu_snapshot_allow_ips)に、この2台目のIPが入っていること。
+TALK_MENU_SOURCE_URL="${TALK_MENU_SOURCE_URL-http://198.51.100.2:8090/api/menu_snapshot}"
+TALK_MENU_SOURCE_TTL="${TALK_MENU_SOURCE_TTL:-15}"   # スナップショットを使い回す秒数
+BGM_AUTOSTOP_SEC="${BGM_AUTOSTOP_SEC:-3}"    # 起動後この秒数でBGMを止める(班員版の既定3)。0以下で自動停止しない
 
 log() { echo "[start_voice_stack $(date +%H:%M:%S)] $*"; }
 
@@ -63,7 +76,7 @@ else
     docker start voicevox >/dev/null
   else
     log "voicevox: コンテナを新規作成"
-    docker run -d --name voicevox --restart unless-stopped \
+    docker run -d --name voicevox --restart unless-stopped -e VV_CPU_NUM_THREADS="${VOICEVOX_THREADS:-6}" \
       -p 127.0.0.1:50021:50021 voicevox/voicevox_engine:cpu-latest >/dev/null
   fi
   for _ in $(seq 1 60); do
@@ -92,6 +105,8 @@ else
   VOICE_OUTPUT_DEVICE="$VOICE_OUTPUT_DEVICE" \
   VOICE_BRIDGE_HOST="${VOICE_BRIDGE_HOST:-0.0.0.0}" \
   VOICE_BRIDGE_PORT=8100 \
+  OLLAMA_MODEL="$MODEL" \
+  PYTHONFAULTHANDLER=1 \
   OLLAMA_TIMEOUT_SEC="${OLLAMA_TIMEOUT_SEC:-60}" \
   OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:--1}" \
   BGM_DIR="${BGM_DIR:-$HOME/bgm}" \
@@ -104,6 +119,40 @@ else
   done
 fi
 
+# --- 3.5) BGM自動停止 (班員版 2026-11-20 を取り込み) ---
+# 起動の目印としてBGMは鳴らすが、数秒後に自動で止める(毎回手動で止める手間をなくす)。BGM_AUTOSTOP_SEC=0 で無効。
+# bridge の応答を待ってから数える。BGMはダッシュボードの音量カード/POST /bgm でいつでも再開できる。
+if [ "$BGM_AUTOSTOP_SEC" -gt 0 ] 2>/dev/null; then
+  (
+    for _ in $(seq 1 30); do
+      curl -s -m 2 http://127.0.0.1:8100/status >/dev/null && break
+      sleep 1
+    done
+    sleep "$BGM_AUTOSTOP_SEC"
+    curl -s -m 5 -X POST http://127.0.0.1:8100/bgm -H 'Content-Type: application/json' -d '{"enabled": false}' >/dev/null
+    log "BGM: 起動後${BGM_AUTOSTOP_SEC}秒で自動停止しました"
+  ) &
+fi
+
+# --- 4) iPad対話サーバ (talk_server、班員作成。取り込み 2026-12-01) ---
+# iPad のブラウザから http://<Jetson2のIP>:8200/start ・/mood ・/ を開く。標準ライブラリのみ(pip不要)。
+# 接続先は同じJetson上の voice_bridge(8100)・Ollama(11434)。待受は TALK_BIND(既定 0.0.0.0。認証は無いのでLAN内だけで使う)。
+# 班員版は tailscale serve(https)経由でも公開していた。その設定は tailscaled 側にあり、このスクリプトでは触らない。
+if [ "$TALK_ENABLED" != "1" ]; then
+  log "talk_server: 起動しません(TALK_ENABLED=$TALK_ENABLED)"
+elif [ ! -f "$TALK_DIR/talk_server.py" ]; then
+  log "talk_server: $TALK_DIR/talk_server.py が無いので起動しません"
+elif curl -s -m 3 http://127.0.0.1:"${TALK_PORT:-8200}"/ >/dev/null; then
+  log "talk_server: 起動済み"
+else
+  log "talk_server: 起動します ($TALK_DIR)"
+  TALK_BIND="${TALK_BIND:-0.0.0.0}" TALK_PORT="${TALK_PORT:-8200}" TALK_OLLAMA_MODEL="${TALK_OLLAMA_MODEL:-$MODEL}" TALK_MENU_SOURCE_URL="$TALK_MENU_SOURCE_URL" TALK_MENU_SOURCE_TTL="$TALK_MENU_SOURCE_TTL"     setsid nohup python3 "$TALK_DIR/talk_server.py" >>"$HOME/ipad_talk.log" 2>&1 </dev/null &
+  for _ in $(seq 1 10); do
+    curl -s -m 2 http://127.0.0.1:"${TALK_PORT:-8200}"/ >/dev/null && break
+    sleep 1
+  done
+fi
+
 # ウォームアップは裏で(約2分かかることがある。完了は start_voice_stack.log か `ollama ps` で確認)
 warm_ollama >>"$HOME/ollama_warmup.log" 2>&1 </dev/null &
 
@@ -111,4 +160,5 @@ log "状態:"
 curl -s -m 3 http://127.0.0.1:11434/api/version | sed 's/^/  ollama   /'; echo
 curl -s -m 3 http://127.0.0.1:50021/version | sed 's/^/  voicevox /'; echo
 curl -s -m 3 http://127.0.0.1:8100/status | sed 's/^/  bridge   /'; echo
+curl -s -m 3 http://127.0.0.1:"${TALK_PORT:-8200}"/api/status | sed 's/^/  talk     /'; echo
 exit 0

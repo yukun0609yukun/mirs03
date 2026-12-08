@@ -29,7 +29,12 @@ ROLE_VIEWER = "viewer"
 # 【2026-11-04追加】スマホ版の制限付きアカウント(restricted_account)専用ロール。以前はadmin扱いで、人の方へ動くスイッチ等・緊急停止の解除まで通っていた。
 # 許可は「ログアウト・手動運転・緊急停止をかける」だけ(解除はTL=adminだけ)。operatorより狭いが、手動運転はoperatorに無い権限を持つ。
 ROLE_RESTRICTED = "restricted"
-ROLE_RANK: Dict[str, int] = {ROLE_VIEWER: 0, ROLE_RESTRICTED: 1, ROLE_OPERATOR: 2, ROLE_ADMIN: 3}
+# 【2026-12-08追加】ADMIN_ACCOUNT用の「強い操作アカウント」(power_operator)。docs/accounts.md「power_operator」。
+# TL(admin)に近い広さで画面を操作できるが、**変更はすべて一時的(再起動・電源断で消える)**。永続化する操作は許可しない
+# (許可しない一覧は PERSISTENT_BLOCKED_CAPS / 本ファイルの下の POWER_* を参照)。例外は地図の作成・保存だけ(map.lifecycle)。
+# adminではない(アカウント管理・一時的な上書きの破棄・未保存地図の破棄などは管理者専用のまま)。
+ROLE_POWER = "power_operator"
+ROLE_RANK: Dict[str, int] = {ROLE_VIEWER: 0, ROLE_RESTRICTED: 1, ROLE_OPERATOR: 2, ROLE_POWER: 3, ROLE_ADMIN: 4}
 
 TIER_GRANTABLE = "grantable"
 TIER_DEFERRED = "deferred"
@@ -58,6 +63,18 @@ CAPABILITIES: Dict[str, Capability] = dict([
     _c("safe.estop_engage", TIER_SAFE, "ソフト緊急停止をかける(止める方向だけ。解除は robot.estop_release)"),
     _c("safe.goal_cancel", TIER_SAFE, "移動中の目的地をキャンセルする(止める方向)"),
     _c("safe.schedule_stop", TIER_SAFE, "スケジュールの実行を止める(その場で待機し、ルール表の動作へ戻る。止める方向だけ。実行は schedule.run)"),
+
+    # 【2026-11-20】腕(モーター)の停止。止める方向なので、書き込みできるアカウントなら誰でも(guestは書き込み自体が403)。
+    _c("arm.stop", TIER_SAFE, "腕(モーター)を止める(POST /api/arm/command の cmd=stop(target は L・R・ALL)。止める方向だけ。操作は arm.control)"),
+
+    # 【2026-12-01】頭(首)のモーターの停止。arm.stop と同じ作法(止める方向だけ。誰でも)。
+    _c("head.stop", TIER_SAFE, "頭(首)のモーターを止める(POST /api/head/command の cmd=stop。あいさつの中断を含む。止める方向だけ。操作は head.control)"),
+
+    # 【2026-12-01】iPad対話サービス(2台目のtalk_server)の「しゃべっている内容を止める」。arm.stop / head.stop と同じ作法(止める方向だけ。誰でも)。
+    _c("talk.stop", TIER_SAFE, "iPad対話の発話を止める(POST /api/talk/command の cmd=stop。止める方向だけ。操作は talk.control)"),
+
+    # 【2026-12-01】展示デモ(OCR画像の公開ページ)の停止。止める(公開を閉じる)方向なので、書き込めるアカウントなら誰でも。起動・自動停止の分数の変更は demo.control。
+    _c("demo.stop", TIER_SAFE, "展示デモ(OCR画像の公開ページ)を止める(POST /api/exhibit_demo の {\"enabled\": false} だけ。公開を閉じる方向。起動は demo.control)"),
 
     # ---- 弱いアカウント(operator・restricted)が最初から持つ(2026-11-06。docs/accounts.md) ----
     _c("behavior.face_switch", TIER_ROLE_DEFAULT, "「人の方を向く」スイッチだけを切り替える(POST /api/face_enabled)",
@@ -89,8 +106,8 @@ CAPABILITIES: Dict[str, Capability] = dict([
        "ロボットが実際に少し動く。LiDARで角の衝突を先読みして、動ける向きがなければ動かない。緊急停止・手動運転・近接停止中は動かない(速度制限と衝突監視も通る)。速いので、人の近くでは管理者が許可するかを決める。", "保留"),
     _c("announce.test", TIER_GRANTABLE, "状況アナウンスを「試しに鳴らす」(その場で1回再生)",
        "来場者に聞こえる。設定は変えない。連打すると騒がしい。", "保留"),
-    _c("display.survey_mode", TIER_GRANTABLE, "頭部ディスプレイの表示切替(お客さん向け/アンケート/OCRテスト/顔)",
-       "アンケートに切り替えると回答中はロボットが停止する。", "許可"),
+    _c("display.survey_mode", TIER_GRANTABLE, "頭部ディスプレイの表示切替(お客さん向け/アンケート/残数入力/OCRテスト/顔/iPad対話)と、表示端末(1台目・2台目…)ごとの表示・名前の指定",
+       "アンケートに切り替えると回答中はロボットが停止する(端末ごとにアンケートを指定した場合も同じ)。", "許可"),
     _c("display.ocr_mock", TIER_GRANTABLE, "模擬POS(OCRテスト画面)の数字を変える/ランダム化/元に戻す",
        "OCRテスト用の画面だけ。実業務への影響は小さい。", "許可"),
     _c("display.menu_edit", TIER_GRANTABLE, "メニューの追加・名前の変更・削除・初期食数の変更(設定タブの「メニュー編集」)",
@@ -105,7 +122,24 @@ CAPABILITIES: Dict[str, Capability] = dict([
     _c("drive.person_guard", TIER_GRANTABLE, "手動運転の「人が近いとき前進を止める」安全機能のON/OFFを変える(OFFにすると安全が下がるため、この権限で変更全体を許可する)",
        "OFFにすると、手動運転で人の近くへ前進できてしまう(既定がOFFなので、効くのはONにした後だけ)。変更は一時的(再起動で元に戻る)。docs/manual_person_guard.md", "保留"),
 
-    _c("system.shutdown", TIER_GRANTABLE, "プログラム終了(1台目のロボット関連プログラムを全部止める。既定ではラズパイ・2台目・1台目のOSも停止して電源を落とす。再起動は一式の電源の入れ直し)",
+    _c("arm.control", TIER_GRANTABLE, "腕(モーター)の操作(左右の往復・左右交互・原点出し・角度へ・ジョグ・速度・向き反転・一時停止・設定の保存と復元・モード切替。設定タブの「腕(モーター)」)",
+       "腕が実際に動く。周囲に人や物がないことを確認してから操作する前提(画面で確認が出る)。緊急停止中は動かさない(止めるのは常に可)。"
+       "角度や速度の範囲外はサーバーが拒否し、実際の動作範囲の制限はファームが持つ。", "保留"),
+
+    _c("head.control", TIER_GRANTABLE, "頭(首)のモーターの操作(あいさつ(一連の動き)・左右を向く・お辞儀・のけぞる。設定タブの「頭(首)」)",
+       "頭が実際に動く。周囲に人や物がないことを確認してから操作する前提(画面で確認が出る)。緊急停止中は動かさない(止めるのは常に可)。"
+       "手動の秒数は最大5秒に制限される。", "保留"),
+
+    _c("demo.control", TIER_GRANTABLE, "展示デモ(OCR画像だけを、ログインなしで見られる公開ページ /demo)の起動と、自動で止める分数の設定(設定タブの「展示デモ(OCR画像)」)",
+       "起動している間、同じネットワークの誰でもOCRの画像(タブレット画面のカメラ映像・認識用の画像・読み取った数字)を見られる。見られるのはその表示だけで、管理画面・ほかのAPIには入れない。"
+       "起動状態はメモリ上だけ(再起動で停止に戻る)。止めるのは demo.stop(誰でも)。", "許可"),
+
+    # 2026-12-01 ユーザー指示で、operatorに既定で付与(TIER_ROLE_DEFAULT。admin・operatorが持つ。restricted・guestは不可)
+    _c("talk.control", TIER_ROLE_DEFAULT, "iPad対話サービスの操作(テスト発話・「受付」の停止/再開。設定タブの「iPad対話」)",
+       "テスト発話は来場者に聞こえる(連打すると騒がしい)。受付を停止すると、iPadからの発話・生成の依頼が全て断られる(ページは見える。再開し忘れると、iPadが反応しない)。"
+       "緊急停止中はテスト発話・受付の再開はしない(止める・受付の停止は常に可)。受付の状態は2台目のメモリ上だけで、2台目の再起動で既定(受付する)に戻る。", "-"),
+
+    _c("system.shutdown", TIER_GRANTABLE, "プログラム終了(1台目のロボット関連プログラムを全部止める。既定では2台目・1台目のOSも停止して電源を落とす。再起動は一式の電源の入れ直し)",
        "ロボット・管理画面が全て止まり、再起動は人がSSH/PCのスクリプトで行う。確認文字列の入力は従来どおり必要。"
        "モーターは先に止まる。未保存の地図を捨てる選択だけは管理者専用。docs/system_shutdown.md", "許可"),
 
@@ -163,7 +197,26 @@ CAPABILITIES: Dict[str, Capability] = dict([
        "未保存の地図が消える。operatorは未保存の地図があるときは終了できない(先に管理者が保存する)。"),
     _c("system.secrets", TIER_ADMIN_ONLY, "パスワード・秘密情報(secrets)の設定", "API経由では存在しない。固定のため列挙。"),
     _c("admin.unclassified", TIER_ADMIN_ONLY, "未分類のAPI(表に載っていない書き込みAPIは全てここ)", "デフォルト拒否。"),
+
+    # 【2026-12-08】power_operator(ADMIN_ACCOUNT)に対して「持っている権限(arm.control 等)の中の、永続化する操作」だけを止めるための印。
+    # API_RULES には載せない(operator・adminの判定は従来のまま)。power_operator のときだけ authorize() が power_persistent_caps() を足して判定する。
+    # 管理者専用(誰にも付与できない)。
+    _c("persist.arm_save", TIER_ADMIN_ONLY, "腕のファームへの設定保存・初期値化(POST /api/arm/command の cmd=save / defaults)",
+       "Unoの内部メモリへ永続的に書かれる(電源を切っても残る)。power_operator には許可しない。"),
+    _c("persist.motion_actions", TIER_ADMIN_ONLY, "移動中の腕ふり・呼びかけ時の頭の動きの設定(POST /api/motion_actions)",
+       "設定ファイル(~/.nokosahen_motion_actions.json)へ永続保存され、別プロセス(behavior_director)も同じファイルを読む。power_operator には許可しない。"),
+    _c("persist.step_response", TIER_ADMIN_ONLY, "ステップ応答テスト(POST /api/step_response/run)",
+       "結果をファイル(~/.nokosahen_step_response_tests)へ保存する。power_operator には許可しない。"),
+    _c("persist.schedule_run", TIER_ADMIN_ONLY, "スケジュールの実行(POST /api/schedule/run)",
+       "動作の木のファイル(~/.nokosahen_behavior_tree.json)を上書きし、退避ファイルも作る。power_operator には許可しない。"),
+    _c("persist.display_devices", TIER_ADMIN_ONLY, "表示端末の名前・個別モード・名簿からの削除(POST /api/display/devices)",
+       "端末名簿のファイル(~/.nokosahen_display_devices)へ永続保存される。power_operator には許可しない。"),
+    _c("persist.survey_auto", TIER_ADMIN_ONLY, "顔⇄アンケートの自動切替のON/OFF(POST /api/survey/auto)",
+       "設定ファイル(~/.nokosahen_display_auto_face)へ永続保存される。power_operator には許可しない。"),
 ])
+
+# 永続化するため power_operator には許可しない操作の目印(上の persist.*)
+PERSISTENT_BLOCKED_CAPS: FrozenSet[str] = frozenset(n for n in CAPABILITIES if n.startswith("persist."))
 
 GRANTABLE: FrozenSet[str] = frozenset(n for n, c in CAPABILITIES.items() if c.tier == TIER_GRANTABLE)
 DEFERRED: FrozenSet[str] = frozenset(n for n, c in CAPABILITIES.items() if c.tier == TIER_DEFERRED)
@@ -178,9 +231,58 @@ ROLE_BASE_CAPS: Dict[str, FrozenSet[str]] = {
     ROLE_VIEWER: frozenset(),
     ROLE_OPERATOR: SAFE_FOR_ALL | ROLE_DEFAULT,  # 【2026-11-06】+「人の方を向く」スイッチ
     # 【2026-11-04】restricted(restricted_account): ログアウト・緊急停止をかける・手動運転だけ(設定では増やせない。固定)。2026-11-06: +「人の方を向く」スイッチ(behavior.face_switch)
-    ROLE_RESTRICTED: frozenset({"session.logout", "safe.estop_engage", "robot.manual_drive", "behavior.face_switch"}),  # 2026-11-06: manual_driveはoperatorも既定で持つ(TIER_ROLE_DEFAULT)
+    ROLE_RESTRICTED: frozenset({"session.logout", "safe.estop_engage", "robot.manual_drive", "behavior.face_switch", "arm.stop", "head.stop", "talk.stop", "demo.stop"}),  # 2026-11-06: manual_driveはoperatorも既定で持つ(TIER_ROLE_DEFAULT)
     ROLE_ADMIN: frozenset(CAPABILITIES),
 }
+
+# ---------------------------------------------------------------------------
+# 【2026-12-08】power_operator(ADMIN_ACCOUNT)の権限
+#   = 常に許可(SAFE) + ロール既定(ROLE_DEFAULT) + 付与可能(GRANTABLE)のうち一時的にできるもの
+#     + 本来は管理者専用/保留だが、「メモリ上・実行時のみで保存されない」ことを確認した POWER_EXTRA_CAPS
+#   に、アカウント定義ファイル/管理画面の許可リスト(operator_permissions)の付与分を足したもの(role_caps)。
+# 含めないもの:
+#   - system.shutdown : プログラム終了は「戻す」概念が無い。従来どおり operator_permissions で付与されているときだけ使える(ADMIN_ACCOUNTの現状の設定を維持)
+#   - schedule.run    : 動作の木のファイルを上書きする(永続)。persist.schedule_run でも止める
+#   - 管理者専用の残り: ピン・走行範囲・立入禁止・地図の向き・動作ルール/木・混雑キャリブレーション・カメラ割り当て・アカウント管理など(docs/accounts.md)
+# 永続化する副操作は、権限を持っていても power_persistent_caps() で個別に止める。
+# ---------------------------------------------------------------------------
+POWER_EXTRA_CAPS: FrozenSet[str] = frozenset({
+    "robot.speed",          # 手動/自動の速度はメモリ上、Nav2最高速度は実行中ノードのパラメータ(Nav2未起動時の「記憶」ファイルは persist=False で書かない)
+    "robot.pid_firmware",   # PIDゲインはESP32のRAM(ファームの書き込みではない)。テスト走行は可。ステップ応答は persist.step_response で止める
+    "robot.exploration",    # 探索のON/OFF(メモリ上)
+    "nav.autonomy_resume",  # 自律走行へ戻す(メモリ上)
+    "nav.goto_point",       # 地図上の任意地点へ(実行時のみ)
+    "map.localize",         # グローバル再位置合わせ(実行時のみ)
+    "map.lifecycle",        # 【例外】地図の作成開始/停止/保存/リセット。地図の保存は永続(これだけが永続になる)
+    "behavior.control",     # 推奨発話・アイドル動作・近づく・見回す・デモ強制(ROSトピックへの指令のみで保存しない)
+    "voice.bgm_onoff",      # BGMのON/OFF(voice_bridgeのメモリ上)
+})
+POWER_EXCLUDED_GRANTABLE: FrozenSet[str] = frozenset({"system.shutdown", "schedule.run"})
+ROLE_BASE_CAPS[ROLE_POWER] = (SAFE_FOR_ALL | ROLE_DEFAULT | (GRANTABLE - POWER_EXCLUDED_GRANTABLE)) | POWER_EXTRA_CAPS
+
+# power_operator が行う永続の例外: 地図の作成と保存だけ(POST /api/mapping/start|stop|save|reset)。画面の注意書き・docs・テストで使う
+POWER_PERSISTENT_EXCEPTION_APIS: Tuple[str, ...] = (
+    "/api/mapping/start", "/api/mapping/stop", "/api/mapping/save", "/api/mapping/reset",
+)
+
+
+def power_persistent_caps(path: str, data: Optional[Dict[str, Any]] = None) -> List[str]:
+    """power_operator のときだけ追加で必要になる「永続化する操作」の目印(persist.*)。誰も持てないので、該当すれば必ず403。
+    権限(arm.control 等)は持っていても、その中の永続化する副操作(例: 腕の cmd=save)だけを止める。"""
+    d = data if isinstance(data, dict) else {}
+    if path == "/api/arm/command" and d.get("cmd") in ("save", "defaults"):
+        return ["persist.arm_save"]
+    if path == "/api/motion_actions":
+        return ["persist.motion_actions"]
+    if path == "/api/step_response/run":
+        return ["persist.step_response"]
+    if path == "/api/schedule/run":
+        return ["persist.schedule_run"]
+    if path == "/api/display/devices":
+        return ["persist.display_devices"]
+    if path == "/api/survey/auto":
+        return ["persist.survey_auto"]
+    return []
 
 
 class RoleTableError(AssertionError):
@@ -225,6 +327,22 @@ def validate_tables() -> None:
         raise RoleTableError("operator/restrictedに手動運転(robot.manual_drive)がありません")
     if not ROLE_BASE_CAPS[ROLE_VIEWER] <= ROLE_BASE_CAPS[ROLE_OPERATOR]:
         raise RoleTableError("viewerの権限がoperatorを超えています")
+    # 【2026-12-08】power_operator(ADMIN_ACCOUNT): adminを超えない/operatorを含む/永続化する操作・アカウント管理・管理者専用の根幹を持たない
+    power = ROLE_BASE_CAPS[ROLE_POWER]
+    if not power <= ROLE_BASE_CAPS[ROLE_ADMIN]:
+        raise RoleTableError("power_operatorの権限がadminを超えています")
+    if not ROLE_BASE_CAPS[ROLE_OPERATOR] <= power:
+        raise RoleTableError("power_operatorの権限がoperatorを含んでいません")
+    if power & PERSISTENT_BLOCKED_CAPS:
+        raise RoleTableError("power_operatorに永続化する操作(persist.*)を持たせてはいけません")
+    _power_never = {"accounts.manage", "ephemeral.manage", "system.single_controller", "system.shutdown_discard_map",
+                    "system.secrets", "admin.unclassified", "robot.estop_config", "system.shutdown", "schedule.run",
+                    "map.pins_edit", "map.view", "map.boundary", "map.keepout", "behavior.rules_edit", "behavior.tree_edit",
+                    "crowd.calibrate", "camera.assign", "announce.events", "announce.pr_intro", "display.ocr_quality"}
+    if power & _power_never:
+        raise RoleTableError("power_operatorに持たせてはいけない権限があります: " + ",".join(sorted(power & _power_never)))
+    if not (ROLE_RANK[ROLE_OPERATOR] < ROLE_RANK[ROLE_POWER] < ROLE_RANK[ROLE_ADMIN]):
+        raise RoleTableError("power_operatorの強さの順序が壊れています")
     if (ROLE_BASE_CAPS[ROLE_OPERATOR] | GRANTABLE) & NOT_GRANTABLE:
         raise RoleTableError("operatorに付与できる権限にadmin_only/deferredが混ざっています")
     for key, rule in API_RULES.items():
@@ -256,6 +374,21 @@ def _bgm_rule(data: Dict[str, Any]) -> List[str]:
     return caps
 
 
+def _motion_actions_rule(data: Dict[str, Any]) -> List[str]:
+    # 【2026-12-01】移動中の腕ふり・呼びかけ時の頭の動きの設定。腕ふりは arm.control、頭の動きは head.control(どちらも付与可能)。
+    caps = []
+    if "arm_swing_straight" in data or "arm_swing_turn" in data:
+        caps.append("arm.control")
+    if "head_action" in data:
+        caps.append("head.control")
+    return caps or ["arm.control"]
+
+
+def _exhibit_demo_rule(data: Dict[str, Any]) -> List[str]:
+    # 【2026-12-01】展示デモ。本文がちょうど {"enabled": false}(止めるだけ)のときだけ demo.stop(誰でも)。起動・分数の変更は demo.control(付与可能)。
+    return ["demo.stop"] if set(data) == {"enabled"} and data.get("enabled") is False else ["demo.control"]
+
+
 def _voice_settings_save_rule(data: Dict[str, Any]) -> List[str]:
     caps = []
     if "announce" in data:
@@ -271,6 +404,16 @@ API_RULES: Dict[Tuple[str, str], Rule] = {
     # 止める方向(全員可)/解除(admin)
     ("POST", "/api/soft_estop"): _estop_rule,
     ("POST", "/api/goal/cancel"): "safe.goal_cancel",
+    # 腕(モーター)。stop は止める方向(全員可=arm.stop)、それ以外は arm.control(付与可能)。本文のcmdで決める
+    ("POST", "/api/arm/command"): lambda d: ["arm.stop"] if d.get("cmd") == "stop" else ["arm.control"],
+    # 頭(首)のモーター(2026-12-01)。腕と同じ作法: stop は全員可(head.stop)、それ以外は head.control(付与可能)
+    ("POST", "/api/head/command"): lambda d: ["head.stop"] if d.get("cmd") == "stop" else ["head.control"],
+    # iPad対話サービス(2台目のtalk_server。2026-12-01)。stop は全員可(talk.stop)、それ以外(say_test・accept)は talk.control(付与可能)
+    ("POST", "/api/talk/command"): lambda d: ["talk.stop"] if d.get("cmd") == "stop" else ["talk.control"],
+    # 移動中の腕ふり・呼びかけ時の頭の動きの設定(2026-12-01)。変える項目に応じて arm.control / head.control(本文で決める)
+    ("POST", "/api/motion_actions"): _motion_actions_rule,
+    # 展示デモ(OCR画像の公開ページ)の起動・停止・自動停止の分数(2026-12-01)。止めるだけは demo.stop(全員可)、それ以外は demo.control(付与可能)
+    ("POST", "/api/exhibit_demo"): _exhibit_demo_rule,
     # 足回り・速度・手動
     ("POST", "/api/teleop"): "robot.manual_drive",
     # 手動運転の人避け(2026-10-24、docs/manual_person_guard.md)。ONは安全側だがOFFは安全を下げるので、POST全体を管理者専用にし、
@@ -323,6 +466,8 @@ API_RULES: Dict[Tuple[str, str], Rule] = {
     # 表示(頭部ディスプレイ・OCR)
     ("POST", "/api/survey/mode"): "display.survey_mode",
     ("POST", "/api/survey/auto"): "display.survey_mode",
+    # 表示端末(2026-12-01)。iPadごとの表示モード・名前・名簿からの削除。表示切替と同じ権限
+    ("POST", "/api/display/devices"): "display.survey_mode",
     ("POST", "/api/survey/ocr_mock"): "display.ocr_mock",
     # メニュー編集(2026-10-27、docs/ipad_display.md)。TLの管理画面の設定タブから。iPad側(/display 配下のPOST)は、厨房サイトと同じアカウントで
     # ログインしたiPad専用のセッションで display_routes.py が扱い、ここ(管理画面の権限表)には載せない。
@@ -367,7 +512,9 @@ def _rule_static_caps(rule: Rule) -> List[str]:
         return [rule]
     out: List[str] = []
     for sample in ({}, {"engaged": True}, {"engaged": False}, {"enabled": True}, {"volume": 1},
-                   {"announce": {}}, {"voice": {}}):
+                   {"announce": {}}, {"voice": {}}, {"cmd": "stop"}, {"cmd": "stop", "target": "R"}, {"cmd": "start"}, {"cmd": "start", "target": "ALT"},
+                   {"cmd": "dirinv", "target": "L", "value": True}, {"cmd": "save"}, {"cmd": "altpause", "ms": 100},
+                   {"arm_swing_straight": True}, {"head_action": "bow"}, {"enabled": False}):
         out.extend(rule(sample))
     return out
 
@@ -421,6 +568,10 @@ def role_caps(role: str, operator_permissions: Iterable[str] = ()) -> FrozenSet[
     if role == ROLE_OPERATOR:
         extra, _ = sanitize_operator_permissions(operator_permissions)
         return ROLE_BASE_CAPS[ROLE_OPERATOR] | extra
+    if role == ROLE_POWER:
+        # 【2026-12-08】power_operator: 固定の権限 + 許可リスト(operator_permissions。ADMIN_ACCOUNTの system.shutdown など)。persist.*は付与されない(sanitizeが弾く)
+        extra, _ = sanitize_operator_permissions(operator_permissions)
+        return ROLE_BASE_CAPS[ROLE_POWER] | extra
     return ROLE_BASE_CAPS.get(role, frozenset())
 
 
@@ -439,6 +590,9 @@ def authorize(
     req = tuple(required_capabilities(method, path, data))
     if role == ROLE_ADMIN:
         return Decision(True, (), req, False)
+    if role == ROLE_POWER and method.upper() == "POST":
+        # 【2026-12-08】権限を持っていても、永続化する副操作は止める(persist.* は誰にも付与できない)
+        req = req + tuple(c for c in power_persistent_caps(path, data) if c not in req)
     have = role_caps(role, operator_permissions)
     missing = tuple(c for c in req if c not in have)
     locked = any(CAPABILITIES[c].tier in (TIER_ADMIN_ONLY, TIER_DEFERRED) for c in missing)

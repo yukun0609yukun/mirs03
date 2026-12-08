@@ -49,6 +49,8 @@ try:
 except Exception:  # pragma: no cover - 環境依存
     EmptySrv = None  # type: ignore
 
+from . import head_protocol as _head_protocol
+from .motion_actions import MotionActionsStore
 from . import roles as _roles
 from .accounts import AccountStore, LoginLimiter
 from .accounts_ui import inject_role_ui
@@ -77,6 +79,7 @@ from .schedule_controller import ScheduleController
 from .behavior_tree_store import parse_json_strict as parse_tree_json_strict
 from .behavior_tree_store import MAX_BODY_BYTES as TREE_MAX_BODY_BYTES
 from .bgm_proxy import BgmProxy
+from .talk_proxy import COMMANDS as _TALK_COMMANDS, TalkProxy  # 【2026-12-01】iPad対話サービス(2台目のtalk_server)の中継
 from .voice_master_proxy import VoiceMasterProxy
 from .voice_levels_proxy import VoiceLevelsProxy
 from .announce_events_proxy import AnnounceEventsController
@@ -85,6 +88,7 @@ from .survey_admin_proxy import SurveyAdminProxy
 from . import display_routes as _display_routes
 from .display_page import build_display_html as _build_display_html, build_display_login_html as _build_display_login_html, build_id as _display_build_id
 from .ocr_admin_proxy import OcrAdminProxy
+from .exhibit_demo import ExhibitDemo, is_demo_path as _is_demo_path
 from .consumption_log import ConsumptionLog
 from .detection_log import DetectionLog
 from .engagement_log import EngagementLog
@@ -1833,6 +1837,255 @@ class WallEscapeController:
         msg = Bool()
         msg.data = True
         self.trigger_pub.publish(msg)
+
+
+class ArmController:
+    """【2026-11-20追加】腕(モーター)の操作。橋渡しノードへ /nokosahen/arm/command(String、JSON)を発行し、
+    /nokosahen/arm/state(String、JSON、transient_local depth 1)を保持する。状態が STALE_SEC 秒より古い・一度も届かないときは「不明」扱い。
+    コマンドの検証(validate)はここで厳密に行い、ファームが持つ実際の可動範囲の制限には踏み込まない。"""
+
+    STALE_SEC = 3.0
+    CMDS = ("start", "stop", "home", "goto", "jog", "speed", "mode", "dirinv", "save", "load", "defaults", "altpause")
+    # 【2026-11-20】左右2モーター対応。対象(target)は大文字小文字を区別せず、cmdごとに許す値が違う。
+    TARGETS = {"start": ("L", "R", "ALT"), "stop": ("L", "R", "ALL"), "speed": ("L", "R"), "jog": ("L", "R"), "dirinv": ("L", "R")}
+    COMMAND_TOPIC = "/nokosahen/arm/command"
+    STATE_TOPIC = "/nokosahen/arm/state"
+
+    def __init__(self, node, stale_sec: float = STALE_SEC, clock: Callable[[], float] = time.monotonic) -> None:
+        self.node = node
+        self.stale_sec = float(stale_sec)
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._state: Optional[Dict[str, Any]] = None
+        self._received_at: Optional[float] = None
+        self.command_pub = node.create_publisher(String, self.COMMAND_TOPIC, 10)
+        qos: Any = 10
+        try:
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        except Exception:  # noqa: BLE001 - テスト用スタブなど
+            pass
+        node.create_subscription(String, self.STATE_TOPIC, self._on_state, qos)
+
+    def _on_state(self, msg) -> None:
+        try:
+            d = json.loads(msg.data)
+        except (ValueError, TypeError):
+            return
+        if not isinstance(d, dict):
+            return
+        with self._lock:
+            self._state = d
+            self._received_at = self._clock()
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            d, at = self._state, self._received_at
+        age = None if at is None else max(0.0, self._clock() - at)
+        stale = d is None or age is None or age > self.stale_sec
+        out: Dict[str, Any] = dict(d) if d is not None else {}
+        out["age_s"] = None if age is None else round(age, 1)
+        out["stale"] = bool(stale)
+        out["configured"] = bool(d is not None and not stale and d.get("connected") is True)
+        return out
+
+    @staticmethod
+    def _num(v: Any) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    @classmethod
+    def validate(cls, data: Any) -> Tuple[Optional[Dict[str, Any]], str]:
+        """(発行するコマンド, エラー文)。不正なら (None, 理由)。"""
+        if not isinstance(data, dict):
+            return None, "JSONオブジェクトで送ってください"
+        cmd = data.get("cmd")
+        if cmd not in cls.CMDS:  # 未知・非文字列(リスト等はin判定で例外にならないようタプル比較)
+            return None, "cmd は start / stop / home / goto / jog / speed / mode / dirinv / save / load / defaults / altpause のどれかです"
+        # target: 省略は許す(v1互換。省略時はそのまま通し、橋渡しノードが L / 全部 とみなす)。指定したら大文字に正規化して検証する
+        target: Optional[str] = None
+        if cmd in cls.TARGETS:
+            raw = data.get("target")
+            if raw is None and "target" not in data:
+                if cmd == "dirinv":
+                    return None, "target を指定してください(L か R)"
+            else:
+                t = raw.strip().upper() if isinstance(raw, str) else None
+                if t not in cls.TARGETS[cmd]:
+                    return None, "target は " + " / ".join(cls.TARGETS[cmd]) + " のどれかです"
+                target = t
+
+        def with_target(out: Dict[str, Any]) -> Dict[str, Any]:
+            if target is not None:
+                out["target"] = target
+            return out
+
+        if cmd in ("start", "stop"):
+            return with_target({"cmd": cmd}), ""
+        if cmd in ("home", "save", "load", "defaults"):
+            return {"cmd": cmd}, ""
+        if cmd == "dirinv":
+            value = data.get("value")
+            if not isinstance(value, bool):
+                return None, "value は true か false で指定してください"
+            return with_target({"cmd": "dirinv", "value": value}), ""
+        if cmd == "altpause":
+            ms = data.get("ms")
+            if isinstance(ms, bool) or not isinstance(ms, int) or not 0 <= ms <= 5000:
+                return None, "ms は 0〜5000 の整数で指定してください"
+            return {"cmd": "altpause", "ms": ms}, ""
+        if cmd == "goto":
+            deg = data.get("deg")
+            if not cls._num(deg) or not -360.0 <= float(deg) <= 360.0:
+                return None, "deg は -360〜360 の数値で指定してください"
+            return {"cmd": "goto", "deg": float(deg)}, ""
+        if cmd == "jog":
+            if data.get("dir") not in ("+", "-"):
+                return None, 'dir は "+" か "-" で指定してください'
+            return with_target({"cmd": "jog", "dir": data["dir"]}), ""
+        if cmd == "speed":
+            pwm = data.get("pwm")
+            if isinstance(pwm, bool) or not isinstance(pwm, int) or not 0 <= pwm <= 255:
+                return None, "pwm は 0〜255 の整数で指定してください"
+            return with_target({"cmd": "speed", "pwm": pwm}), ""
+        mode = data.get("mode")
+        if mode not in ("bounce", "mech"):
+            return None, 'mode は "bounce" か "mech" で指定してください'
+        return {"cmd": "mode", "mode": mode}, ""
+
+    def send(self, command: Dict[str, Any]) -> None:
+        msg = String()
+        msg.data = json.dumps(command, ensure_ascii=False)
+        self.command_pub.publish(msg)
+
+
+class HeadController:
+    """【2026-12-01追加】頭(首)のモーターの操作。橋渡しノード(head_serial_node)へ /nokosahen/head/command(String、JSON)を発行し、
+    /nokosahen/head/state(String、JSON、transient_local depth 1)を保持する。状態が STALE_SEC 秒より古い・一度も届かないときは「不明」扱い。
+    手動の秒数は MANUAL_MAX_SEC(5.0)まで(ファームの上限30秒より厳しい)。管理画面からは greet / stop / move だけ受ける
+    (連続運転 F/R は送らない)。
+    【2026-12-04追加】テスト用の速度: speed(motor・pwm)と speed_reset(既定へ戻す)も受ける。pwm は 1〜上限(橋渡しノードの test_pwm_max、
+    状態に載っている。無いときは 100)。0 は止まるだけなので不可(止めるは stop)。動作中は変えられない(409)。
+    橋渡しノードは、自動で既定へ戻す(test_pwm_revert_sec)。
+    【2026-12-04追加】move に任意の pwm(1〜上限)を付けると、その1回の動きだけの速度(設定された速度は変わらない)。動作中は 409。
+    【2026-12-04追加】speed に dir("F"=のけぞり / "R"=お辞儀)を付けると、頭Aの、その向きだけの速度になる(省略=両方向)。頭B には付けられない。"""
+
+    STALE_SEC = 3.0
+    MANUAL_MAX_SEC = 5.0
+    CMDS = ("greet", "bow", "look", "stop", "move", "speed", "speed_reset")   # bow=お辞儀だけ、look=左右を見回すだけ
+    TEST_PWM_MAX_DEFAULT = 100
+    PWM_ABS_MAX = 255
+    COMMAND_TOPIC = "/nokosahen/head/command"
+    STATE_TOPIC = "/nokosahen/head/state"
+
+    def __init__(self, node, stale_sec: float = STALE_SEC, clock: Callable[[], float] = time.monotonic) -> None:
+        self.node = node
+        self.stale_sec = float(stale_sec)
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._state: Optional[Dict[str, Any]] = None
+        self._received_at: Optional[float] = None
+        self.command_pub = node.create_publisher(String, self.COMMAND_TOPIC, 10)
+        qos: Any = 10
+        try:
+            from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        except Exception:  # noqa: BLE001 - テスト用スタブなど
+            pass
+        node.create_subscription(String, self.STATE_TOPIC, self._on_state, qos)
+
+    def _on_state(self, msg) -> None:
+        try:
+            d = json.loads(msg.data)
+        except (ValueError, TypeError):
+            return
+        if not isinstance(d, dict):
+            return
+        with self._lock:
+            self._state = d
+            self._received_at = self._clock()
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            d, at = self._state, self._received_at
+        age = None if at is None else max(0.0, self._clock() - at)
+        stale = d is None or age is None or age > self.stale_sec
+        out: Dict[str, Any] = dict(d) if d is not None else {}
+        out["age_s"] = None if age is None else round(age, 1)
+        out["stale"] = bool(stale)
+        out["configured"] = bool(d is not None and not stale and d.get("connected") is True)
+        out["manual_max_sec"] = self.MANUAL_MAX_SEC
+        out["test_pwm_max"] = self.test_pwm_max()
+        return out
+
+    def test_pwm_max(self) -> int:
+        """テスト用の速度の上限。橋渡しノードが状態に載せた値(1〜255)。届いていないときは既定の100。"""
+        with self._lock:
+            v = None if self._state is None else self._state.get("test_pwm_max")
+        if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= self.PWM_ABS_MAX:
+            return v
+        return self.TEST_PWM_MAX_DEFAULT
+
+    def speed_block_reason(self) -> str:
+        """速度を変えられない理由(変えられるなら空)。状態が届いていない・未接続・動作中は不可。"""
+        s = self.status()
+        if not s.get("configured"):
+            return "頭の状態が届いていないか、頭に接続されていないため、速度を変えられません。"
+        if s.get("greet_running") or s.get("sequence") or any(s.get(k) not in (None, "", "STOP") for k in ("a_state", "b_state")):
+            return "動いている間は、変えられません。"
+        return ""
+
+    @classmethod
+    def validate(cls, data: Any, max_pwm: Optional[int] = None) -> Tuple[Optional[Dict[str, Any]], str]:
+        """(発行するコマンド, エラー文)。不正なら (None, 理由)。秒数は0.1秒単位に丸める。
+        speed の pwm は 1〜max_pwm(省略時は既定の上限 100)。発行する speed には "via":"dashboard" を付ける(ノード側でも上限をかける)。"""
+        if not isinstance(data, dict):
+            return None, "JSONオブジェクトで送ってください"
+        cmd = data.get("cmd")
+        if not isinstance(cmd, str) or cmd not in cls.CMDS:
+            return None, "cmd は greet / bow / look / stop / move / speed / speed_reset のどれかです"
+        if cmd == "speed_reset":
+            return {"cmd": "speed_reset"}, ""
+        if cmd == "speed":
+            limit = cls.TEST_PWM_MAX_DEFAULT if max_pwm is None else int(max_pwm)
+            motor = _head_protocol._motor(data)
+            if motor is None:
+                return None, "motor は A か B で指定してください"
+            pwm = data.get("pwm")
+            if isinstance(pwm, bool) or not isinstance(pwm, int) or not 1 <= pwm <= limit:
+                return None, f"pwm は 1〜{limit} の整数で指定してください(上限は {limit}。止めるときは「止める」を使ってください)"
+            out: Dict[str, Any] = {"cmd": "speed", "motor": motor, "pwm": pwm, "via": "dashboard"}
+            d = data.get("dir")
+            if d is not None:   # A のお辞儀(R)・のけぞり(F)だけの速度。B は方向別ではない
+                if motor != "A":
+                    return None, "dir は頭A(お辞儀)だけで使えます。頭B(左右)の速度は1つです"
+                if not isinstance(d, str) or d.strip().upper() not in ("F", "R"):
+                    return None, "dir は F(のけぞり)か R(お辞儀)で指定してください"
+                out["dir"] = d.strip().upper()
+            return out, ""
+        one_shot = None
+        if cmd == "move":
+            if _head_protocol.parse_seconds(data.get("sec"), cls.MANUAL_MAX_SEC) is None:
+                return None, f"sec は 0.1〜{cls.MANUAL_MAX_SEC:.1f} の数値で指定してください"
+            if data.get("pwm") is not None:   # この1回の動きだけの PWM(任意)。上限は speed と同じ
+                limit = cls.TEST_PWM_MAX_DEFAULT if max_pwm is None else int(max_pwm)
+                one_shot = data.get("pwm")
+                if isinstance(one_shot, bool) or not isinstance(one_shot, int) or not 1 <= one_shot <= limit:
+                    return None, f"pwm は 1〜{limit} の整数で指定してください(上限は {limit}。空欄なら設定された速度で動きます)"
+        why = _head_protocol.validate_command(data, cls.MANUAL_MAX_SEC)
+        if why:
+            return None, {"motor must be A or B": "motor は A か B で指定してください",
+                          "dir must be F or R": "dir は F か R で指定してください"}.get(why, why)
+        out = _head_protocol.normalize_command(data, cls.MANUAL_MAX_SEC)
+        if out and one_shot is not None:
+            out["via"] = "dashboard"
+        return (out, "") if out else (None, "不正なコマンドです")
+
+    def send(self, command: Dict[str, Any]) -> None:
+        msg = String()
+        msg.data = json.dumps(command, ensure_ascii=False)
+        self.command_pub.publish(msg)
 
 
 _SAFE_MAP_NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
@@ -3831,10 +4084,10 @@ _OCCUPIED_HTML = (
     "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\" />"
     "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />"
     "<meta http-equiv=\"refresh\" content=\"5\" /><title>のこさへん - 他の端末が操作中</title>"
-    "<style>body{font-family:system-ui,-apple-system,\"Segoe UI\",sans-serif;background:#f4f6f5;color:#16211d;"
+    "<style>body{font-family:system-ui,-apple-system,\"Segoe UI\",sans-serif;background:#f2f5f3;color:#16211d;"
     "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}"
-    ".c{background:#fff;border:1px solid #dce4df;border-radius:12px;padding:24px;max-width:340px;box-sizing:border-box}"
-    "h1{font-size:17px;margin:0 0 10px}p{font-size:14px;line-height:1.6;margin:8px 0}a{color:#176b56}</style></head>"
+    ".c{background:#fff;border:1px solid #d9e2dd;border-radius:12px;padding:24px;max-width:340px;box-sizing:border-box}"
+    "h1{font-size:17px;margin:0 0 12px}p{font-size:14px;line-height:1.6;margin:8px 0}a{color:#176b56}</style></head>"
     "<body><div class=\"c\" role=\"alert\"><h1>他の端末が操作中です</h1>"
     "<p>このアカウントは、いま別の端末で操作されています。同時に操作できるのは1台だけです。</p>"
     "<p>相手の操作が止まると(約10秒後)、このページは自動で読み直します。</p>"
@@ -3892,18 +4145,18 @@ _LOGIN_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>のこさへん - ログイン</title>
 <style>
-  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f4f6f5; color:#16211d; }
+  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f2f5f3; color:#16211d; }
   html, body { margin:0; height:100%; }
   body { display:flex; align-items:center; justify-content:center; }
-  .card { background:#fff; border:1px solid #dce4df; border-radius:12px; padding:28px; width:100%; max-width:320px; box-sizing:border-box; }
-  .logo-title { display:flex; align-items:center; gap:10px; justify-content:center; margin-bottom:18px; }
+  .card { background:#fff; border:1px solid #d9e2dd; border-radius:12px; padding:24px; width:100%; max-width:320px; box-sizing:border-box; }
+  .logo-title { display:flex; align-items:center; gap:12px; justify-content:center; margin-bottom:16px; }
   .logo-title img { height:40px; width:40px; border-radius:8px; }
   h1 { margin:0; font-size:17px; }
   label { display:block; font-size:13px; margin:12px 0 4px; }
-  input { width:100%; box-sizing:border-box; font-size:16px; padding:8px; border:1px solid #cfd8d3; border-radius:6px; }
-  button { width:100%; padding:11px; font-size:15px; font-weight:700; border:0; border-radius:8px; background:#176b56; color:#fff; margin-top:16px; cursor:pointer; }
-  .guest-btn { background:#4e5e57; margin-top:8px; }
-  #errorMsg { color:#993c1d; font-size:13px; margin-top:10px; min-height:1.2em; text-align:center; }
+  input { width:100%; box-sizing:border-box; font-size:16px; padding:8px; border:1px solid #d9e2dd; border-radius:8px; }
+  button { width:100%; padding:12px; font-size:15px; font-weight:600; border:0; border-radius:8px; background:#176b56; color:#fff; margin-top:16px; cursor:pointer; }
+  .guest-btn { background:#566860; margin-top:8px; }
+  #errorMsg { color:#993c1d; font-size:13px; margin-top:12px; min-height:1.2em; text-align:center; }
 </style>
 </head>
 <body>
@@ -4002,10 +4255,18 @@ def _whoami_payload(accounts_db: AccountStore, eph: EphemeralOverrides, account:
     """`/api/whoami`の中身(ロール・operatorの許可権限・一時的な上書きの件数)。画面の無効化用(権限チェックの本体はサーバー側)。"""
     role = accounts_db.role_of(account)
     who: Dict[str, Any] = {"account": account, "role": role}
+    if role == _roles.ROLE_POWER:
+        # 【2026-12-08】power_operator(ADMIN_ACCOUNT): 持っている権限・持てない権限・永続になる例外のAPI。画面は、権限の目印(data-cap)の無い操作も
+        # 無効にせず(default_allow)、サーバー側の403に任せる(目印のあるものだけ、持っていなければ無効化)。
+        have = _roles.role_caps(role, accounts_db.operator_permissions())
+        who["permissions"] = sorted(have)
+        who["admin_only"] = sorted(_roles.NOT_GRANTABLE - have)
+        who["default_allow"] = True
+        who["persistent_apis"] = list(_roles.POWER_PERSISTENT_EXCEPTION_APIS)
     if role == _roles.ROLE_OPERATOR:
         who["permissions"] = sorted(accounts_db.operator_permissions() | _roles.ROLE_BASE_CAPS[_roles.ROLE_OPERATOR])
         who["admin_only"] = sorted(_roles.NOT_GRANTABLE)
-    if role in (_roles.ROLE_ADMIN, _roles.ROLE_OPERATOR):
+    if role in (_roles.ROLE_ADMIN, _roles.ROLE_OPERATOR, _roles.ROLE_POWER):
         who["ephemeral_count"] = eph.count()
     return who
 
@@ -4061,8 +4322,11 @@ def _capability_gate(
         HTTPStatus.FORBIDDEN,
         {
             "error": "forbidden_capability",
-            "message": "この操作は管理者のみです。" if dec.admin_only
-            else "この操作は許可されていません(管理者に権限の付与を依頼してください)。",
+            "message": (
+                "この操作は、設定が永続的に保存される(電源を落としても残る)ため、このアカウントでは使えません(管理者のみ)。"
+                if any(c.startswith("persist.") for c in dec.missing)
+                else "この操作は管理者のみです。" if dec.admin_only
+                else "この操作は許可されていません(管理者に権限の付与を依頼してください)。"),
             "admin_only": dec.admin_only,
             "required": list(dec.required),
             "missing": list(dec.missing),
@@ -4115,7 +4379,9 @@ def _handle_login_post(
     is_operator = account_store is not None and account_store.is_operator_name(username)
     limited = limiter is not None and username != "guest"
     uname = username[:64]  # キーの肥大化防止(長い名前を大量に送られても1キーが大きくならない)
-    keys = (f"user:{uname}", f"ip:{ip}") if is_operator else (f"user:{uname}", f"ipuser:{ip}|{uname}")
+    # 【2026-12-01】管理者の追加アカウント(admin_accounts)はTLと同じ扱い(IP全体のキーを使わない=operatorの失敗で巻き込まれてロックされない)
+    ip_wide = is_operator and not account_store.is_admin_name(username)
+    keys = (f"user:{uname}", f"ip:{ip}") if ip_wide else (f"user:{uname}", f"ipuser:{ip}|{uname}")
     if limited:
         wait = limiter.retry_after(keys)
         if wait > 0:
@@ -4291,8 +4557,9 @@ def _speed_settings_post(
     teleop: TeleopController,
     auto_speed: Optional[AutoSpeedController],
     nav_speed: Optional[NavSpeedController] = None,
+    persist: bool = True,
 ) -> Tuple[int, Dict[str, Any]]:
-    """POST /api/speed_settings の本体。(HTTPステータス, 応答)を返す。
+    """POST /api/speed_settings の本体。persist=False(power_operatorの一時的な変更)は、Nav2未起動時の「記憶」ファイルを書かない。(HTTPステータス, 応答)を返す。
 
     手動/自動(director)の速度に加え、【2026-10-07追加】`nav_max_speed_mps`(Nav2の
     最高速度)も受け付ける。Nav2側が不正値/要確認(0.6 m/s超でconfirm_highなし)の場合は、
@@ -4355,7 +4622,7 @@ def _speed_settings_post(
         status, nav_payload = HTTPStatus.NOT_FOUND, {
             "error": "nav_speed_unavailable", "message": "この画面ではNav2の最高速度は変更できません。"}
     else:
-        status, nav_payload = nav_speed.apply(data["nav_max_speed_mps"], data.get("confirm_high") is True)
+        status, nav_payload = nav_speed.apply(data["nav_max_speed_mps"], data.get("confirm_high") is True, **({} if persist else {"persist": False}))
     resp["nav"] = nav_payload
     resp["nav_max_speed_mps"] = nav_payload.get("nav_max_speed_mps", resp.get("nav_max_speed_mps"))
     msgs = [m for m in (resp.get("message"), nav_payload.get("message")) if m]
@@ -4457,9 +4724,15 @@ def make_dashboard_handler(
     announce_settings_html_getter: Optional[Callable[[], bytes]] = None,
     system_shutdown: Optional[SystemShutdownController] = None,
     wall_escape: Optional["WallEscapeController"] = None,
+    arm: Optional["ArmController"] = None,
+    head: Optional["HeadController"] = None,
+    talk: Optional[TalkProxy] = None,
+    motion_actions: Optional["MotionActionsStore"] = None,
+    exhibit_demo: Optional["ExhibitDemo"] = None,
     display_hub: Optional[Any] = None,
     display_auth_username: str = "ADMIN_ACCOUNT",
     display_auth_password: str = "",
+    menu_snapshot_allow_ips: Any = "127.0.0.1",
 ):
     """`/`, `/api/state`, `/api/teleop`, `/api/soft_estop`(, `/api/map`, `/api/goal`, `/api/wall_escape/status`, `/api/wall_escape/trigger`,
     `/api/goal/status`, `/api/goal/cancel`, `/api/pins`(+`/add`,`/update`,`/delete`,`/goto`),
@@ -4683,6 +4956,25 @@ def make_dashboard_handler(
             if display_ctx is not None and _display_routes.is_display_path(path):
                 _display_routes.handle_get(self, path, urlparse(self.path).query, display_ctx)
                 return
+            # 【2026-12-06追加】メニュー・残数の読み取り専用スナップショット(2台目の iPad対話が有線で読む。docs/ipad_talk_menu_sync.md)。
+            # ログイン済み(管理画面・iPad表示のセッション)か、許可IP(menu_snapshot_allow_ips)からのGETだけ。それ以外は403。
+            if path == _display_routes.MENU_SNAPSHOT_PATH:
+                if display_hub is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_configured"})
+                    return
+
+                def _snap_logged_in() -> bool:
+                    if auth_username and sessions.resolve(get_session_token(self)) is not None:
+                        return True
+                    return display_ctx is not None and display_ctx.auth.valid(_display_routes.cookie_token(self))
+
+                _display_routes.handle_menu_snapshot_get(self, display_hub, menu_snapshot_allow_ips, _snap_logged_in)
+                return
+            # 【2026-12-01追加】展示デモ /demo(OCR画像の表示だけ。ログインなし)。管理画面で「起動」したあいだだけ有効(停止中は全て404)。
+            # 許すのは exhibit_demo.py の4つの固定パスだけ(完全一致)。ほかは /demo 配下でも404で、管理画面・APIには通さない。
+            if exhibit_demo is not None and _is_demo_path(path):
+                exhibit_demo.handle_get(self, path)
+                return
             if path == "/login":
                 self._send(HTTPStatus.OK, _LOGIN_HTML_BYTES, "text/html; charset=utf-8")
                 return
@@ -4756,6 +5048,14 @@ def make_dashboard_handler(
                 return
             # 【2026-10-27追加】メニュー編集カード用に、いまのメニュー一覧(残数管理の /nokosahen/menu_state)を返す。全ログインアカウントが閲覧可(guest含む)。
             # iPad表示(DisplayHub)が無い構成では configured:false(カードごと隠す)。
+            # 【2026-12-01追加】表示端末(/display に来たiPad。1台目・2台目…)の一覧と、選べるモード。全ログインアカウントが閲覧可(guest含む)。
+            # iPad表示(DisplayHub)が無い構成では configured:false(カードごと隠す)。
+            if path == "/api/display/devices":
+                if display_hub is None:
+                    self._send_json(HTTPStatus.OK, {"ok": False, "configured": False})
+                else:
+                    self._send_json(HTTPStatus.OK, display_hub.devices_state())
+                return
             if path == "/api/menu/state":
                 if display_hub is None:
                     self._send_json(HTTPStatus.OK, {"ok": False, "configured": False})
@@ -4876,6 +5176,27 @@ def make_dashboard_handler(
             if path == "/api/pins" and pins is not None:
                 # 【2026-10-07】地図ピン一覧(guestも閲覧可)。距離はロボットの現在位置から。
                 self._send_json(HTTPStatus.OK, pins.status())
+                return
+            if path == "/api/arm/state" and arm is not None:
+                # 【2026-11-20追加】腕(モーター)の状態(guestも閲覧可)。stale/configured/age_s を付けて返す
+                self._send_json(HTTPStatus.OK, arm.status())
+                return
+            if path == "/api/talk/state":
+                # 【2026-12-01追加】iPad対話サービス(2台目のtalk_server)の状態(guestも閲覧可)。未設定は configured:false、応答なしは reachable:false。
+                self._send_json(HTTPStatus.OK, talk.get_state() if talk is not None
+                                else {"ok": True, "configured": False, "reachable": False, "state": None, "links": []})
+                return
+            if path == "/api/head/state" and head is not None:
+                # 【2026-12-01追加】頭(首)のモーターの状態(guestも閲覧可)。stale/configured/age_s を付けて返す
+                self._send_json(HTTPStatus.OK, head.status())
+                return
+            if path == "/api/exhibit_demo" and exhibit_demo is not None:
+                # 【2026-12-01追加】展示デモ(OCR画像の公開ページ)の状態(ログイン済みなら、guestも閲覧可)
+                self._send_json(HTTPStatus.OK, exhibit_demo.status())
+                return
+            if path == "/api/motion_actions" and motion_actions is not None:
+                # 【2026-12-01追加】移動中の腕ふり・呼びかけ時の頭の動きの設定(guestも閲覧可)
+                self._send_json(HTTPStatus.OK, motion_actions.status())
                 return
             if path == "/api/wall_escape/status" and wall_escape is not None:
                 # 【2026-10-22】壁際で動けない状態(guestも閲覧可)。
@@ -5110,6 +5431,12 @@ def make_dashboard_handler(
             path = urlparse(self.path).path
             # 【2026-10-30追加】書き込みAPI(ログインを含む全POST)は同じオリジンからだけ(CSRFの多層防御)。docs/ipad_display.md・docs/accounts.md
             if not _post_origin_guard(self):
+                return
+            if path == _display_routes.MENU_SNAPSHOT_PATH:     # 読み取り専用(GETだけ)。書き込みは常に405
+                self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
+                self.send_header("Allow", "GET")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             if path == "/api/login":
                 _handle_login_post(self, self._read_json(), login_accounts, sessions, accounts_db, login_limiter)
@@ -5446,7 +5773,7 @@ def make_dashboard_handler(
                 return
 
             if path == "/api/speed_settings":
-                status, body = _speed_settings_post(data, teleop, auto_speed, nav_speed)
+                status, body = _speed_settings_post(data, teleop, auto_speed, nav_speed, persist=persist)
                 self._send_json(status, body)
                 return
 
@@ -5560,6 +5887,108 @@ def make_dashboard_handler(
                     {"ok": True, "was_active": was_active,
                      "message": "目的地を中止しました(ロボットを止めます)。自律運転に戻すには「自律運転に戻す」を押してください。"},
                 )
+                return
+
+            if path == "/api/arm/command":
+                # 【2026-11-20追加】腕(モーター)の操作。書き込み権限(guest不可)と権限(stop=arm.stop=全員、他=arm.control)は上で確認済み。
+                # 検証は厳密(cmd・deg・pwm・dir・mode)。stopは緊急停止中でも通す。ほかは緊急停止中は409。手動運転中は拒否しない。1リクエストにつき発行は1回。
+                if arm is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_available", "message": "この構成では腕を操作できません"})
+                    return
+                cmd, why = arm.validate(data)
+                if cmd is None:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "bad_request", "message": why})
+                    return
+                if cmd["cmd"] != "stop" and teleop.soft_estop_engaged:
+                    self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "estop_engaged",
+                                                          "message": "緊急停止中です。解除してから操作してください。"})
+                    return
+                arm.send(cmd)
+                if cmd["cmd"] != "jog":  # ジョグは150 msごとに来るので監査ログに残さない(押し始めの権限の記録は ALLOW 行に残る)
+                    _AUDIT.info("ARM_COMMAND account=%s cmd=%s", account, json.dumps(cmd, ensure_ascii=False))
+                self._send_json(HTTPStatus.OK, {"ok": True})
+                return
+
+            if path == "/api/head/command":
+                # 【2026-12-01追加】頭(首)のモーターの操作。書き込み権限(guest不可)と権限(stop=head.stop=全員、他=head.control)は上で確認済み。
+                # 検証は厳密(cmd・motor・dir・sec(最大5秒))。stopは緊急停止中でも通す。ほかは緊急停止中は409。1リクエストにつき発行は1回。
+                if head is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_available", "message": "この構成では頭を操作できません"})
+                    return
+                cmd, why = head.validate(data, head.test_pwm_max())
+                if cmd is None:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "bad_request", "message": why})
+                    return
+                if cmd["cmd"] != "stop" and teleop.soft_estop_engaged:
+                    self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "estop_engaged",
+                                                          "message": "緊急停止中です。解除してから操作してください。"})
+                    return
+                if cmd["cmd"] in ("speed", "speed_reset") or (cmd["cmd"] == "move" and "pwm" in cmd):
+                    block = head.speed_block_reason()
+                    if block:
+                        self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "head_busy", "message": block})
+                        return
+                head.send(cmd)
+                _AUDIT.info("HEAD_COMMAND account=%s cmd=%s", account, json.dumps(cmd, ensure_ascii=False))
+                self._send_json(HTTPStatus.OK, {"ok": True})
+                return
+
+            if path == "/api/exhibit_demo":
+                # 【2026-12-01追加】展示デモの起動/停止/自動停止の分数。書き込み権限(guest不可)と権限(止めるだけ=demo.stop、それ以外=demo.control)は上で確認済み。
+                # 状態はメモリ上だけ(保存しない)。ロボットは動かさないので、緊急停止中でも変えられる。
+                if exhibit_demo is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_available", "message": "この構成では使えません"})
+                    return
+                code, res = exhibit_demo.update(data)
+                if code == 200:
+                    _AUDIT.info("EXHIBIT_DEMO account=%s enabled=%s auto_off_min=%s", account, res.get("enabled"), res.get("auto_off_min"))
+                self._send_json(code, res)
+                return
+
+            if path == "/api/talk/command":
+                # 【2026-12-01追加】iPad対話サービスの操作。書き込み権限(guest不可)と権限(stop=talk.stop=全員、他=talk.control)は上で確認済み。
+                # cmd は許可リスト(stop / say_test / accept)。talk_server へは、固定の中身だけを短いタイムアウトで中継する(talk_proxy.py)。
+                # 緊急停止中は、発話を伴う操作(テスト発話・受付の再開)を拒否。止める・受付の停止は常に通す。
+                if talk is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_available", "message": "この構成ではiPad対話を操作できません"})
+                    return
+                cmd = data.get("cmd")
+                if not isinstance(cmd, str) or cmd not in _TALK_COMMANDS:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "bad_request", "message": "cmd は stop / say_test / accept のどれかです"})
+                    return
+                if cmd == "accept" and not isinstance(data.get("enabled"), bool):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "bad_request", "message": "enabled は true / false で指定してください"})
+                    return
+                speaks = cmd == "say_test" or (cmd == "accept" and data.get("enabled") is True)
+                if speaks and teleop.soft_estop_engaged:
+                    self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": "estop_engaged",
+                                                          "message": "緊急停止中です。解除してから操作してください。"})
+                    return
+                if cmd == "stop":
+                    payload = talk.stop()
+                elif cmd == "say_test":
+                    payload = talk.say_test()
+                else:
+                    _status, payload = talk.set_accept(data.get("enabled"))
+                _AUDIT.info("TALK_COMMAND account=%s cmd=%s enabled=%s ok=%s", account, cmd, data.get("enabled") if cmd == "accept" else "-", payload.get("ok"))
+                self._send_json(HTTPStatus.OK, payload)
+                return
+
+            if path == "/api/motion_actions":
+                # 【2026-12-01追加】移動中の腕ふり(直進中・旋回中)・呼びかけ時の頭の動きの設定。書き込み権限(guest不可)と権限
+                # (腕ふり=arm.control、頭の動き=head.control)は上で確認済み。設定を保存するだけでモーターは動かさないので、緊急停止中でも変えられる
+                # (緊急停止中は、behavior_director が腕を動かさない)。検証は厳密(未知のキー・型違いは400)。1リクエストで保存は1回。
+                if motion_actions is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_available", "message": "この構成では設定できません"})
+                    return
+                res = motion_actions.update(data)
+                if not res.get("ok"):
+                    invalid = res.get("kind") == "invalid"
+                    self._send_json(HTTPStatus.BAD_REQUEST if invalid else HTTPStatus.INTERNAL_SERVER_ERROR,
+                                    {"ok": False, "error": "bad_request" if invalid else "io", "message": " / ".join(res.get("errors") or [])})
+                    return
+                _AUDIT.info("MOTION_ACTIONS account=%s settings=%s", account, json.dumps(res.get("settings"), ensure_ascii=False))
+                self._send_json(HTTPStatus.OK, {"ok": True, "settings": res.get("settings")})
                 return
 
             if path == "/api/wall_escape/trigger":
@@ -5946,6 +6375,15 @@ def make_dashboard_handler(
                 status, payload = survey_admin.set_mode(data)
                 if status == 200 and payload.get("ok"):
                     _eph_commit(path, data, account, persist, base)
+                self._send_json(status, payload)
+                return
+
+            # 【2026-12-01追加】表示端末ごとの表示モード・名前・名簿からの削除({"op":"set","id":..,"name"?,"mode"?} / {"op":"delete","id":..})。
+            # guestは上の認可で403。権限は表示切替と同じ display.survey_mode(roles.API_RULES)。検証は DisplayHub.device_command。
+            if path == "/api/display/devices" and display_hub is not None:
+                status, payload = display_hub.device_command(data)
+                _AUDIT.log(logging.INFO if status == 200 else logging.WARNING, "DISPLAY_DEVICE account=%s op=%r mode=%r -> %s",
+                           account, str(data.get("op"))[:10], str(data.get("mode", "-"))[:12], status)
                 self._send_json(status, payload)
                 return
 
@@ -6378,7 +6816,7 @@ def make_mobile_handler(
                         },
                     )
                     return
-                status, body = _speed_settings_post(data, teleop, auto_speed, nav_speed)
+                status, body = _speed_settings_post(data, teleop, auto_speed, nav_speed, persist=persist)
                 self._send_json(status, body)
                 return
 
@@ -6452,9 +6890,9 @@ _MAP_EDITOR_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>のこさへん - 地図の範囲編集</title>
 <style>
-  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f4f6f5; color:#16211d; }
+  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f2f5f3; color:#16211d; }
   html, body { height:100%; margin:0; overflow:hidden; }
-  header { box-sizing:border-box; height:44px; padding:0 18px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  header { box-sizing:border-box; height:44px; padding:0 16px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
   header a { color:#cfe9df; text-decoration:none; font-size:13px; }
   main {
     height:calc(100vh - 44px); box-sizing:border-box; padding:12px; display:grid; gap:12px;
@@ -6465,18 +6903,18 @@ _MAP_EDITOR_HTML = """<!doctype html>
     main { height:auto; grid-template-columns:1fr; }
   }
   .sidebar { display:flex; flex-direction:column; gap:12px; overflow-y:auto; min-height:0; }
-  section { background:#fff; border:1px solid #dce4df; border-radius:8px; padding:12px; flex:0 0 auto; }
+  section { background:#fff; border:1px solid #d9e2dd; border-radius:8px; padding:12px; flex:0 0 auto; }
   h2 { margin:0 0 8px; font-size:14px; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  button { padding:8px 12px; font-size:13px; border:0; border-radius:6px; background:#176b56; color:#fff; cursor:pointer; }
+  button { padding:8px 12px; font-size:13px; border:0; border-radius:8px; background:#176b56; color:#fff; cursor:pointer; }
   button.danger { background:#a32d2d; }
-  button.secondary { background:#4e5e57; }
-  .hint { font-size:12px; color:#53635c; margin-top:6px; }
-  .zone-list { list-style:none; margin:8px 0 0; padding:0; display:flex; flex-direction:column; gap:6px; }
-  .zone-list li { display:flex; justify-content:space-between; align-items:center; background:#f7f2ea; border-radius:6px; padding:6px 10px; font-size:12px; }
+  button.secondary { background:#566860; }
+  .hint { font-size:12px; color:#566860; margin-top:8px; }
+  .zone-list { list-style:none; margin:8px 0 0; padding:0; display:flex; flex-direction:column; gap:8px; }
+  .zone-list li { display:flex; justify-content:space-between; align-items:center; background:#f7f2ea; border-radius:8px; padding:8px 12px; font-size:12px; }
   .zone-list button { padding:4px 8px; font-size:11px; }
-  .legend { font-size:12px; color:#53635c; display:flex; gap:14px; flex-wrap:wrap; flex:0 0 auto; margin-bottom:8px; }
-  .legend span { display:inline-flex; align-items:center; gap:6px; }
+  .legend { font-size:12px; color:#566860; display:flex; gap:16px; flex-wrap:wrap; flex:0 0 auto; margin-bottom:8px; }
+  .legend span { display:inline-flex; align-items:center; gap:8px; }
   .legend i { width:14px; height:14px; border-radius:2px; display:inline-block; }
   .map-pane { display:flex; flex-direction:column; min-height:0; }
   .canvas-wrap { flex:1 1 auto; min-height:0; display:flex; align-items:center; justify-content:center; }
@@ -6844,9 +7282,9 @@ _CONSUMPTION_GRAPH_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>のこさへん - 消費推移グラフ</title>
 <style>
-  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f4f6f5; color:#16211d; }
+  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f2f5f3; color:#16211d; }
   html, body { height:100%; margin:0; overflow:hidden; }
-  header { box-sizing:border-box; height:44px; padding:0 18px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  header { box-sizing:border-box; height:44px; padding:0 16px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
   header a { color:#cfe9df; text-decoration:none; font-size:13px; }
   main {
     height:calc(100vh - 44px); box-sizing:border-box; padding:12px; display:grid; gap:12px;
@@ -6857,23 +7295,23 @@ _CONSUMPTION_GRAPH_HTML = """<!doctype html>
     main { height:auto; grid-template-columns:1fr; }
   }
   .sidebar { display:flex; flex-direction:column; gap:12px; overflow-y:auto; min-height:0; }
-  section { background:#fff; border:1px solid #dce4df; border-radius:8px; padding:12px; flex:0 0 auto; }
+  section { background:#fff; border:1px solid #d9e2dd; border-radius:8px; padding:12px; flex:0 0 auto; }
   h2 { margin:0 0 8px; font-size:14px; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  button { padding:8px 12px; font-size:13px; border:0; border-radius:6px; background:#176b56; color:#fff; cursor:pointer; }
-  select { padding:6px; font-size:13px; border:1px solid #cfd8d3; border-radius:6px; }
-  .hint { font-size:12px; color:#53635c; margin-top:6px; }
-  .legend { font-size:12px; color:#53635c; display:flex; gap:14px; flex-wrap:wrap; flex:0 0 auto; margin-bottom:8px; }
-  .legend span { display:inline-flex; align-items:center; gap:6px; }
+  button { padding:8px 12px; font-size:13px; border:0; border-radius:8px; background:#176b56; color:#fff; cursor:pointer; }
+  select { padding:8px; font-size:13px; border:1px solid #d9e2dd; border-radius:8px; }
+  .hint { font-size:12px; color:#566860; margin-top:8px; }
+  .legend { font-size:12px; color:#566860; display:flex; gap:16px; flex-wrap:wrap; flex:0 0 auto; margin-bottom:8px; }
+  .legend span { display:inline-flex; align-items:center; gap:8px; }
   .legend i { width:14px; height:14px; border-radius:2px; display:inline-block; }
-  .estimated-badge { display:inline-block; padding:1px 6px; border-radius:10px; background:#f0e6fb; color:#6a3fa0; font-size:11px; font-weight:600; }
-  .graph-pane { display:flex; flex-direction:column; min-height:0; gap:10px; }
+  .estimated-badge { display:inline-block; padding:1px 8px; border-radius:10px; background:#f0e6fb; color:#6a3fa0; font-size:11px; font-weight:600; }
+  .graph-pane { display:flex; flex-direction:column; min-height:0; gap:12px; }
   .canvas-wrap { flex:1 1 auto; min-height:0; display:flex; align-items:center; justify-content:center; }
-  canvas { max-width:100%; max-height:100%; background:#fff; border:1px solid #dce4df; border-radius:8px; }
+  canvas { max-width:100%; max-height:100%; background:#fff; border:1px solid #d9e2dd; border-radius:8px; }
   table { width:100%; border-collapse:collapse; font-size:12px; }
-  th, td { border-bottom:1px solid #e4ebe7; padding:4px 6px; text-align:left; }
-  .table-wrap { max-height:220px; overflow-y:auto; border:1px solid #dce4df; border-radius:8px; }
-  .export-btn { width:100%; margin-top:6px; }
+  th, td { border-bottom:1px solid #d9e2dd; padding:4px 8px; text-align:left; }
+  .table-wrap { max-height:220px; overflow-y:auto; border:1px solid #d9e2dd; border-radius:8px; }
+  .export-btn { width:100%; margin-top:8px; }
   @media print {
     header, .sidebar { display:none; }
     main { grid-template-columns: 1fr; height:auto; }
@@ -7176,18 +7614,18 @@ _UTTERANCE_LOG_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>のこさへん - 発話履歴</title>
 <style>
-  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f4f6f5; color:#16211d; }
+  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f2f5f3; color:#16211d; }
   html, body { height:100%; margin:0; }
-  header { box-sizing:border-box; height:44px; padding:0 18px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  header { box-sizing:border-box; height:44px; padding:0 16px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
   header a { color:#cfe9df; text-decoration:none; font-size:13px; }
   main { max-width:900px; margin:0 auto; padding:16px; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; }
-  button { padding:8px 12px; font-size:13px; border:0; border-radius:6px; background:#176b56; color:#fff; cursor:pointer; }
-  input[type="text"] { padding:6px; font-size:13px; border:1px solid #cfd8d3; border-radius:6px; flex:1 1 auto; min-width:160px; }
-  table { width:100%; border-collapse:collapse; font-size:13px; background:#fff; border:1px solid #dce4df; border-radius:8px; overflow:hidden; }
-  th, td { border-bottom:1px solid #e4ebe7; padding:8px 10px; text-align:left; vertical-align:top; }
+  button { padding:8px 12px; font-size:13px; border:0; border-radius:8px; background:#176b56; color:#fff; cursor:pointer; }
+  input[type="text"] { padding:8px; font-size:13px; border:1px solid #d9e2dd; border-radius:8px; flex:1 1 auto; min-width:160px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; background:#fff; border:1px solid #d9e2dd; border-radius:8px; overflow:hidden; }
+  th, td { border-bottom:1px solid #d9e2dd; padding:8px 12px; text-align:left; vertical-align:top; }
   th:first-child, td:first-child { white-space:nowrap; width:11em; }
-  .hint { font-size:12px; color:#53635c; margin-top:6px; }
+  .hint { font-size:12px; color:#566860; margin-top:8px; }
 </style>
 </head>
 <body>
@@ -7261,7 +7699,7 @@ _UTTERANCE_LOG_HTML = """<!doctype html>
   function showSource(data) {
     const el = document.getElementById("sourceNotice");
     if (data.source === "local-fallback") {
-      el.style.cssText = "display:block;background:#faece7;color:#993c1d;padding:8px 10px;border-radius:6px;margin-bottom:10px;font-size:13px;font-weight:700;";
+      el.style.cssText = "display:block;background:#faece7;color:#993c1d;padding:8px 12px;border-radius:8px;margin-bottom:12px;font-size:13px;font-weight:600;";
       el.textContent = "警告: voice_bridge(リモート)から取得できなかったため、この機体のローカルDBの内容(古い・不完全な可能性があります)を表示しています。 原因: " + (data.error || "不明");
     } else if (data.source === "remote") {
       el.style.cssText = "display:block;";
@@ -7301,23 +7739,23 @@ _DETECTION_LOG_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>のこさへん - 人物検知ログ</title>
 <style>
-  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f4f6f5; color:#16211d; }
+  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f2f5f3; color:#16211d; }
   html, body { height:100%; margin:0; }
-  header { box-sizing:border-box; height:44px; padding:0 18px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  header { box-sizing:border-box; height:44px; padding:0 16px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
   header a { color:#cfe9df; text-decoration:none; font-size:13px; }
   main { max-width:900px; margin:0 auto; padding:16px; display:flex; flex-direction:column; gap:16px; }
-  section { background:#fff; border:1px solid #dce4df; border-radius:8px; padding:14px; }
-  h2 { margin:0 0 10px; font-size:14px; }
+  section { background:#fff; border:1px solid #d9e2dd; border-radius:8px; padding:16px; }
+  h2 { margin:0 0 12px; font-size:14px; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  button { padding:8px 12px; font-size:13px; border:0; border-radius:6px; background:#176b56; color:#fff; cursor:pointer; }
-  .stat-row { display:flex; gap:14px; flex-wrap:wrap; }
-  .stat { background:#eef3f0; border-radius:8px; padding:10px 16px; min-width:140px; }
-  .stat span { display:block; font-size:11px; color:#53635c; }
+  button { padding:8px 12px; font-size:13px; border:0; border-radius:8px; background:#176b56; color:#fff; cursor:pointer; }
+  .stat-row { display:flex; gap:16px; flex-wrap:wrap; }
+  .stat { background:#eef3f0; border-radius:8px; padding:12px 16px; min-width:140px; }
+  .stat span { display:block; font-size:11px; color:#566860; }
   .stat b { font-size:22px; }
   table { width:100%; border-collapse:collapse; font-size:12px; }
-  th, td { border-bottom:1px solid #e4ebe7; padding:6px 8px; text-align:left; }
-  .table-wrap { max-height:320px; overflow-y:auto; border:1px solid #dce4df; border-radius:8px; }
-  .hint { font-size:12px; color:#53635c; }
+  th, td { border-bottom:1px solid #d9e2dd; padding:8px 8px; text-align:left; }
+  .table-wrap { max-height:320px; overflow-y:auto; border:1px solid #d9e2dd; border-radius:8px; }
+  .hint { font-size:12px; color:#566860; }
 </style>
 </head>
 <body>
@@ -7457,33 +7895,33 @@ _STEP_RESPONSE_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>のこさへん - ステップ応答テスト</title>
 <style>
-  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f4f6f5; color:#16211d; }
+  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f2f5f3; color:#16211d; }
   html, body { height:100%; margin:0; }
-  header { box-sizing:border-box; height:44px; padding:0 18px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  header { box-sizing:border-box; height:44px; padding:0 16px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
   header a { color:#cfe9df; text-decoration:none; font-size:13px; }
   main { max-width:920px; margin:0 auto; padding:16px; display:flex; flex-direction:column; gap:16px; }
-  section { background:#fff; border:1px solid #dce4df; border-radius:8px; padding:14px; }
-  h2 { margin:0 0 10px; font-size:14px; }
+  section { background:#fff; border:1px solid #d9e2dd; border-radius:8px; padding:16px; }
+  h2 { margin:0 0 12px; font-size:14px; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  button { padding:8px 12px; font-size:13px; border:0; border-radius:6px; background:#176b56; color:#fff; cursor:pointer; }
+  button { padding:8px 12px; font-size:13px; border:0; border-radius:8px; background:#176b56; color:#fff; cursor:pointer; }
   button:disabled { background:#a9b6b0; cursor:default; }
   table { width:100%; border-collapse:collapse; font-size:12px; }
-  th, td { border-bottom:1px solid #e4ebe7; padding:6px 8px; text-align:left; vertical-align:middle; }
-  .table-wrap { max-height:280px; overflow-y:auto; border:1px solid #dce4df; border-radius:8px; }
-  .hint { font-size:12px; color:#53635c; }
-  .badge { padding:3px 10px; border-radius:999px; font-weight:700; font-size:12px; display:inline-block; }
+  th, td { border-bottom:1px solid #d9e2dd; padding:8px 8px; text-align:left; vertical-align:middle; }
+  .table-wrap { max-height:280px; overflow-y:auto; border:1px solid #d9e2dd; border-radius:8px; }
+  .hint { font-size:12px; color:#566860; }
+  .badge { padding:3px 12px; border-radius:999px; font-weight:600; font-size:12px; display:inline-block; }
   .badge-ok { background:#e1f5ee; color:#0f6e56; }
   .badge-ng { background:#faece7; color:#993c1d; }
   .swatch { display:inline-block; width:11px; height:11px; border-radius:3px; margin-right:5px; vertical-align:-1px; }
-  canvas { width:100%; height:320px; display:block; background:#fbfcfb; border:1px solid #e4ebe7; border-radius:8px; }
-  .metrics-table td:first-child, .metrics-table th:first-child { white-space:nowrap; width:11em; color:#53635c; }
+  canvas { width:100%; height:320px; display:block; background:#fbfcfb; border:1px solid #d9e2dd; border-radius:8px; }
+  .metrics-table td:first-child, .metrics-table th:first-child { white-space:nowrap; width:11em; color:#566860; }
   .empty { padding:16px; text-align:center; color:#7c8a83; font-size:13px; }
-  input[type="number"], select { padding:6px 8px; font-size:13px; border:1px solid #cfd8d3; border-radius:6px; }
+  input[type="number"], select { padding:8px 8px; font-size:13px; border:1px solid #d9e2dd; border-radius:8px; }
   label { font-size:13px; display:flex; flex-direction:column; gap:3px; }
   .estop-btn { background:#a32d2d; }
   .estop-btn.engaged { background:#5c1717; }
   .run-btn { background:#176b56; }
-  .run-status { font-size:13px; font-weight:700; }
+  .run-status { font-size:13px; font-weight:600; }
 </style>
 </head>
 <body>
@@ -8011,26 +8449,26 @@ _RECOMMENDATION_EFFECTIVENESS_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>のこさへん - 推奨効果分析</title>
 <style>
-  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f4f6f5; color:#16211d; }
+  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f2f5f3; color:#16211d; }
   html, body { height:100%; margin:0; }
-  header { box-sizing:border-box; height:44px; padding:0 18px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  header { box-sizing:border-box; height:44px; padding:0 16px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
   header a { color:#cfe9df; text-decoration:none; font-size:13px; }
   main { max-width:960px; margin:0 auto; padding:16px; display:flex; flex-direction:column; gap:16px; }
-  section { background:#fff; border:1px solid #dce4df; border-radius:8px; padding:14px; }
-  h2 { margin:0 0 10px; font-size:14px; }
+  section { background:#fff; border:1px solid #d9e2dd; border-radius:8px; padding:16px; }
+  h2 { margin:0 0 12px; font-size:14px; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  button { padding:8px 12px; font-size:13px; border:0; border-radius:6px; background:#176b56; color:#fff; cursor:pointer; }
-  select { padding:6px; font-size:13px; border:1px solid #cfd8d3; border-radius:6px; }
-  .stat-row { display:flex; gap:14px; flex-wrap:wrap; }
-  .stat { background:#eef3f0; border-radius:8px; padding:10px 16px; min-width:140px; }
-  .stat span { display:block; font-size:11px; color:#53635c; }
+  button { padding:8px 12px; font-size:13px; border:0; border-radius:8px; background:#176b56; color:#fff; cursor:pointer; }
+  select { padding:8px; font-size:13px; border:1px solid #d9e2dd; border-radius:8px; }
+  .stat-row { display:flex; gap:16px; flex-wrap:wrap; }
+  .stat { background:#eef3f0; border-radius:8px; padding:12px 16px; min-width:140px; }
+  .stat span { display:block; font-size:11px; color:#566860; }
   .stat b { font-size:22px; }
   table { width:100%; border-collapse:collapse; font-size:12px; }
-  th, td { border-bottom:1px solid #e4ebe7; padding:6px 8px; text-align:left; }
-  .table-wrap { max-height:260px; overflow-y:auto; border:1px solid #dce4df; border-radius:8px; }
-  .yes { color:#0f6e56; font-weight:700; }
+  th, td { border-bottom:1px solid #d9e2dd; padding:8px 8px; text-align:left; }
+  .table-wrap { max-height:260px; overflow-y:auto; border:1px solid #d9e2dd; border-radius:8px; }
+  .yes { color:#0f6e56; font-weight:600; }
   .no { color:#993c1d; }
-  .hint { font-size:12px; color:#53635c; }
+  .hint { font-size:12px; color:#566860; }
 </style>
 </head>
 <body>
@@ -8221,23 +8659,23 @@ _ACTIVITY_REPORT_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>のこさへん - 日報/週報</title>
 <style>
-  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f4f6f5; color:#16211d; }
+  :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f2f5f3; color:#16211d; }
   html, body { height:100%; margin:0; }
-  header { box-sizing:border-box; height:44px; padding:0 18px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  header { box-sizing:border-box; height:44px; padding:0 16px; background:#124739; color:#fff; display:flex; justify-content:space-between; align-items:center; gap:8px; }
   header a { color:#cfe9df; text-decoration:none; font-size:13px; }
   main { max-width:960px; margin:0 auto; padding:16px; display:flex; flex-direction:column; gap:16px; }
-  section { background:#fff; border:1px solid #dce4df; border-radius:8px; padding:14px; }
-  h2 { margin:0 0 10px; font-size:14px; }
+  section { background:#fff; border:1px solid #d9e2dd; border-radius:8px; padding:16px; }
+  h2 { margin:0 0 12px; font-size:14px; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  button { padding:8px 12px; font-size:13px; border:0; border-radius:6px; background:#176b56; color:#fff; cursor:pointer; }
-  select { padding:6px; font-size:13px; border:1px solid #cfd8d3; border-radius:6px; }
-  .stat-row { display:flex; gap:14px; flex-wrap:wrap; }
-  .stat { background:#eef3f0; border-radius:8px; padding:10px 16px; min-width:140px; }
-  .stat span { display:block; font-size:11px; color:#53635c; }
+  button { padding:8px 12px; font-size:13px; border:0; border-radius:8px; background:#176b56; color:#fff; cursor:pointer; }
+  select { padding:8px; font-size:13px; border:1px solid #d9e2dd; border-radius:8px; }
+  .stat-row { display:flex; gap:16px; flex-wrap:wrap; }
+  .stat { background:#eef3f0; border-radius:8px; padding:12px 16px; min-width:140px; }
+  .stat span { display:block; font-size:11px; color:#566860; }
   .stat b { font-size:22px; }
   table { width:100%; border-collapse:collapse; font-size:12px; }
-  th, td { border-bottom:1px solid #e4ebe7; padding:6px 8px; text-align:left; }
-  canvas { max-width:100%; background:#fff; border:1px solid #dce4df; border-radius:8px; }
+  th, td { border-bottom:1px solid #d9e2dd; padding:8px 8px; text-align:left; }
+  canvas { max-width:100%; background:#fff; border:1px solid #d9e2dd; border-radius:8px; }
 </style>
 </head>
 <body>
@@ -8451,7 +8889,7 @@ _AUDIENCE_DISPLAY_HTML = """<!doctype html>
   :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
   html, body { height:100%; margin:0; background:#124739; color:#fff; overflow:hidden; }
   main { height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:32px; padding:24px; box-sizing:border-box; text-align:center; }
-  .status { font-size:clamp(28px, 6vw, 56px); font-weight:700; }
+  .status { font-size:clamp(28px, 6vw, 56px); font-weight:600; }
   .announce { font-size:clamp(20px, 4vw, 36px); background:rgba(255,255,255,0.12); border-radius:16px; padding:24px 32px; max-width:90%; min-height:1.4em; }
   .logo-title { display:flex; align-items:center; gap:12px; }
   .logo-title img { height:48px; width:48px; border-radius:10px; }

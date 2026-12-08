@@ -532,7 +532,7 @@ __PAGE_GUIDE_JS__
     const pinNm = A ? (A.name || String(A.id)) : "";
     if (kind === "quiet") {
       return { name: "朝は静か・日中は見回し", run_on_startup: false, entries: [
-        mk({ id: "e1", start: "09:00", end: "11:00", dest: "entrance", policy: "quiet", display: "customer", note: "開店直後は静かに入口で待機(ラズパイはお客さん向け)" }),
+        mk({ id: "e1", start: "09:00", end: "11:00", dest: "entrance", policy: "quiet", display: "customer", note: "開店直後は静かに入口で待機(頭部の表示はお客さん向け)" }),
         mk({ id: "e2", start: "11:00", end: "17:00", dest: "stay", policy: "scan", speed: "0.7", note: "日中は見回し" })
       ] };
     }
@@ -656,7 +656,7 @@ __PAGE_GUIDE_JS__
     const cur = DISPLAY_JA[dp.current] ? "いま" + DISPLAY_JA[dp.current] : "いま不明";
     const want = DISPLAY_JA[dp.requested] || "元の画面";
     if (dp.state === "pending") return cur + "(保留中: " + (dp.pending_reason || "回答中のため") + "。終わったら" + want + "へ)";
-    if (dp.state === "error") return cur + "(エラー: " + (dp.error || "ラズパイに届きません") + "。ロボットの走行には影響しません)";
+    if (dp.state === "error") return cur + "(エラー: " + (dp.error || "表示に届きません") + "。ロボットの走行には影響しません)";
     if (dp.state === "ok") return cur + "(このスケジュールの指定)";
     return "指定なし(そのまま)";
   }

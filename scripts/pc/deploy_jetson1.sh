@@ -9,6 +9,9 @@
 #   --restart manual   配置とビルドのあと、manualモードで再起動する(既定)。start_all.sh manual --no-dds-wired --no-voice --no-clock --no-survey-monitor
 #   --no-restart       配置とビルドだけ(再起動も起動後の確認もしない)
 #   --cameras          再起動のとき、人物検出と後ろ向きカメラも起動する(既定はカメラなし)
+#   --head [ポート]    再起動のとき、頭と腕のモーター(head_serial_node)も起動する(既定は起動しない)。ポート省略時は、1台目で
+#                      主Unoのby-id(シリアル 3433030343635121C010)を探す。明示: --head /dev/serial/by-id/... / --head socket://<IP>:5004
+#                      起動後の確認で /nokosahen/head/state の connected も見る(true=OK、false・取れない=警告)
 #   --verify           --no-restart でも、動作中のロボットの確認(読み取りだけ)をする
 #   --yes              「地図は消えます」の確認を省略する
 #   --dry-run          1台目へつながず、やることだけを表示する
@@ -26,7 +29,7 @@
 #       stop_robot.sh のパターン(full_dashboard / nav2_ など)を含めないこと(test_deploy_script.py が検査)。
 set -u
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; }
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -38,12 +41,13 @@ START_WAIT_TOTAL="${DEPLOY_START_WAIT_TOTAL:-240}"   # 起動ログを待つ最�
 POLL_SEC="${DEPLOY_POLL_SEC:-6}"                      # 起動ログを見る間隔(秒)
 
 ORIG_ARGS=("$@")   # ログ付きの再実行で、同じ引数を渡す
-RESTART=manual; CAMERAS=0; YES=0; DRY=0; VERIFY=""
+RESTART=manual; CAMERAS=0; HEAD=0; HEAD_PORT=""; YES=0; DRY=0; VERIFY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --restart) shift; RESTART="${1:-}"; [ "$RESTART" = "manual" ] || { echo "--restart は manual のみ (-h で説明)"; exit 64; } ;;
     --no-restart) RESTART=none ;;
     --cameras) CAMERAS=1 ;;
+    --head) HEAD=1; case "${2:-}" in /*|socket://*) shift; HEAD_PORT="$1" ;; esac ;;
     --verify) VERIFY=1 ;;
     --yes) YES=1 ;;
     --dry-run) DRY=1 ;;
@@ -91,6 +95,7 @@ say() { echo "[$(date +%T)] $*"; }
 # --- 再起動コマンド(1台目で実行する文字列。stop_robot.shのパターンに一致する語を入れない) ---
 START_ARGS="manual --no-dds-wired --no-voice --no-clock --no-survey-monitor"
 if [ "$CAMERAS" = "1" ]; then START_ARGS="$START_ARGS --person-detector --rear-cameras"; else START_ARGS="$START_ARGS --no-person-detector --no-rear-cameras"; fi
+if [ "$HEAD" = "1" ]; then START_ARGS="$START_ARGS --head${HEAD_PORT:+ $HEAD_PORT}"; fi
 START_CMD="setsid nohup bash \$HOME/$REMOTE_DIR_NAME/scripts/start_all.sh $START_ARGS --wait 60 > \$HOME/start_all_single.log 2>&1 < /dev/null &"
 
 RSYNC_ARGS=(-rltz --chmod=D755,F644 --itemize-changes --backup)
@@ -116,14 +121,14 @@ if [ "$DRY" = "1" ]; then
   echo "4) ビルド(失敗したら中止、終了コード3)"
   echo "  (dry-run) ssh $TARGET '$BUILD_SRC; cd ~/$REMOTE_DIR_NAME/ros2_ws && $BUILD_CMD'"
   if [ "$RESTART" = "manual" ]; then
-    echo "5) 再起動(manual、カメラ$([ "$CAMERAS" = 1 ] && echo あり || echo なし))。地図は消えます: $([ "$YES" = 1 ] && echo '確認は省略(--yes)' || echo '実行前に確認します')"
+    echo "5) 再起動(manual、カメラ$([ "$CAMERAS" = 1 ] && echo あり || echo なし)、頭・腕$([ "$HEAD" = 1 ] && echo "あり(${HEAD_PORT:-主Unoのby-idを1台目で探す})" || echo なし))。地図は消えます: $([ "$YES" = 1 ] && echo '確認は省略(--yes)' || echo '実行前に確認します')"
     echo "  (dry-run) 起動: $START_CMD"
     echo "  (dry-run) 起動ログ ~/start_all_single.log を最大${START_WAIT_TOTAL}秒待つ"
   else
     echo "5) 再起動: しない(--no-restart)"
   fi
   if [ "$VERIFY" = "1" ]; then
-    echo "6) 起動後の確認(読み取りだけ): ダッシュボード8090、主要プロセス、/scan・/wheel_ticks・/estop_state、負荷、時計、ESP32(/wheel_ticksのHz)"
+    echo "6) 起動後の確認(読み取りだけ): ダッシュボード8090、主要プロセス、/scan・/wheel_ticks・/estop_state、負荷、時計、ESP32(/wheel_ticksのHz)$([ "$HEAD" = 1 ] && echo '、頭・腕(/nokosahen/head/state の connected)')"
   else
     echo "6) 起動後の確認: しない"
   fi
@@ -275,7 +280,7 @@ EOS
     row NG 再起動 "$RES (~/start_all_single.log を確認)"
     echo "NG: 再起動が完了しませんでした($RES)"; exit 4
   fi
-  row OK 再起動 "manual$([ "$CAMERAS" = 1 ] && echo ' +カメラ')"
+  row OK 再起動 "manual$([ "$CAMERAS" = 1 ] && echo ' +カメラ')$([ "$HEAD" = 1 ] && echo ' +頭・腕')"
 else
   say "5) 再起動: しない(--no-restart)"
 fi
@@ -284,7 +289,7 @@ fi
 NGS=0
 if [ "$VERIFY" = "1" ]; then
   say "6) 起動後の確認(読み取りだけ。約20秒)"
-  V=$(timeout 90 ssh "${SSH_OPTS[@]}" "$TARGET" 'bash -s' -- "$CAMERAS" 2>/dev/null <<'EOS' | tr -d '\r'
+  V=$(timeout 90 ssh "${SSH_OPTS[@]}" "$TARGET" 'bash -s' -- "$CAMERAS" "$HEAD" 2>/dev/null <<'EOS' | tr -d '\r'
 set +u
 echo "http=$(curl -s -m5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/)"
 for pair in 'full_dashboard:full_dashboar[d]' 'micro_ros_agent:micro_ros_agen[t]' 'rplidar_node:rplidar_nod[e]' \
@@ -311,6 +316,9 @@ echo "ticks_hz=$(sed -n 's/.*average rate: *//p' "$T/ticks")"
 for t in /scan /wheel_ticks /estop_state; do echo "topic.$t=$(grep -cx "$t" "$T/list")"; done
 echo "estop_val=$(cat "$T/estop")"
 rm -rf "$T"
+if [ "${2:-0}" = "1" ]; then
+  echo "head_connected=$(timeout 10 ros2 topic echo --once /nokosahen/head/state --field data 2>/dev/null | grep -o 'connected[^a-z]*\(true\|false\)' | head -1 | grep -o 'true\|false')"
+fi
 EOS
 )
   getv() { printf '%s\n' "$V" | sed -n "s|^$1=||p" | head -1; }
@@ -328,6 +336,13 @@ EOS
   if [ "$(getv topic./estop_state)" = "1" ]; then
     EV=$(getv estop_val); if [ -n "$EV" ]; then row OK "/estop_state" "$EV"; else row 警告 "/estop_state" "トピックあり・値は受信できず"; fi
   else row NG "/estop_state" "トピックが無い"; NGS=1; fi
+  if [ "$HEAD" = "1" ]; then
+    case "$(getv head_connected)" in
+      true) row OK "頭・腕(head_serial_node)" "connected=true" ;;
+      false) row 警告 "頭・腕(head_serial_node)" "connected=false(主UnoのUSB・ポートを確認)" ;;
+      *) row 警告 "頭・腕(head_serial_node)" "/nokosahen/head/state を取得できず" ;;
+    esac
+  fi
   LD1=$(getv load); CORES=$(getv cores); CORES=${CORES:-6}
   if [[ "$LD1" =~ ^[0-9.]+$ ]]; then
     if awk "BEGIN{exit !($LD1 >= 2*$CORES)}"; then row NG "負荷(load average)" "$LD1 / ${CORES}コア (2倍以上)"; NGS=1

@@ -47,7 +47,7 @@ _DEVICE_DEFAULTS: Dict[str, dict] = {
                   start=("{prefix:rplidar_ros}/lib/rplidar_ros/rplidar_node --ros-args -r __node:=rplidar_node "
                          "-r scan:=scan_raw -p channel_type:=serial -p serial_port:={path} -p serial_baudrate:={baud} "
                          "-p frame_id:=laser -p inverted:=false -p angle_compensate:=true"),
-                  topic="/scan_raw=LaserScan", data_timeout_sec=3.0, startup_grace_sec=15.0),
+                  topic="/scan_raw=LaserScan", data_timeout_sec=3.0, startup_grace_sec=40.0),   # 2026-12-04: 15→40秒(USBの給電が弱いと、モーターの立ち上がりに時間がかかり、猶予内にデータが出ずに再起動を繰り返したため)
     # 以下は見せるだけ(止めない)。前方カメラは person_target_detector が起動時に1回だけ開く作り(再オープン無し)で、
     # LiDAR人物検出と近接停止も担うため、ノードの再起動は影響が大きい。理由は docs/device_watchdog.md。
     "front_camera": dict(action="report", paths="/dev/v4l/by-id/usb-AONI*-video-index0", check_open=True),
@@ -180,7 +180,14 @@ class RealIo(Io):
     def log(self, level: str, msg: str) -> None:
         lg = self.node.get_logger()
         stamp = datetime.datetime.now().strftime("%H:%M:%S")
-        getattr(lg, {"warn": "warn", "error": "error"}.get(level, "info"))("[%s] %s" % (stamp, msg))
+        text = "[%s] %s" % (stamp, msg)
+        # rclpy は同じ呼び出し箇所から重大度を変えると ValueError を投げる。重大度ごとに別の行で呼ぶ。
+        if level == "error":
+            lg.error(text)
+        elif level == "warn":
+            lg.warning(text)
+        else:
+            lg.info(text)
 
 
 def _lock_single_instance(path: str):

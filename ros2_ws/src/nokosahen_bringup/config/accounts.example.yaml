@@ -14,6 +14,14 @@ accounts:
     password_hash: ""
     enabled: false
 
+# 【2026-12-08】ADMIN_ACCOUNT用の role: power_operator(TLに近い広さで操作できるが、設定の変更は全て一時的。例外は地図の作成・保存だけ)。docs/accounts.md
+# 使うときは、上の accounts: の該当アカウントの role を power_operator にする(ハッシュ・enabled はそのまま)。例:
+#   - username: "ADMIN_ACCOUNT"
+#     role: power_operator
+#     password_hash: "..."
+#     enabled: true
+# operator_permissions: は power_operator にも加算される(プログラム終了 system.shutdown は、ここに書いたときだけ使える)。
+
 # operatorに許可する操作(1つずつ足す)。既定は何も許可しない(閲覧 + 緊急停止をかける + 目的地キャンセルのみ)。
 # 付与できる名前は docs/accounts.md の一覧(例: voice.levels)。admin_only の権限を書いても起動時に無視される。
 # ※管理画面の「アカウント・権限」カードで保存した許可リスト(~/.nokosahen_operator_permissions.json)がある場合はそちらが優先。
@@ -31,3 +39,14 @@ operator_permissions:
   - display.ocr_mock        # 模擬POSの数字
   # display.menu_edit       # メニューの追加・名前の変更・削除・初期食数(推奨=保留。必要なoperatorにだけ許可する)。iPadの残数入力・メニュー編集は、厨房サイトと同じアカウントでの専用ログインで、ここの権限とは別(docs/ipad_display.md)
   - system.shutdown         # プログラム終了(全停止)
+
+# 【2026-12-01】管理者(admin)の追加アカウント(TLと同じ全権限)。docs/管理者アカウント追加の手順.md
+# `accounts:` に role: admin と書いても管理者にはならない(弾かれる)。管理者にできるのは、この admin_accounts: に書いた名前だけ。
+# 下は「予約枠」: 名前が CHANGE_ME... / enabled:false / password_hash が空 のどれか1つでもあればログインできない(閲覧のみ扱い)。
+# 名前とパスワードが決まったら、手で書き換えず scripts/add_admin_account.py(対話式)で追加する(ハッシュだけが保存される)。
+# 実際の名前・ハッシュは、このexampleには書かない。
+admin_accounts:
+  - username: "CHANGE_ME_ADMIN"   # ここに決めた名前
+    role: admin
+    password_hash: ""             # ここにハッシュ(scripts/add_admin_account.py が入れる)
+    enabled: false

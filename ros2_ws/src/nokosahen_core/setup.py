@@ -42,6 +42,8 @@ setup(
             "survey_monitor = nokosahen_core.survey_monitor:main",
             "announce_node = nokosahen_core.announce_node:main",
             "device_watchdog = nokosahen_core.device_watchdog:main",
+            "arm_serial_node = nokosahen_core.arm_serial_node:main",
+            "head_serial_node = nokosahen_core.head_serial_node:main",
         ],
     },
 )

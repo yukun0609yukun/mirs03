@@ -24,11 +24,14 @@ iPad のブラウザから送られた発話テキストを受け取り、Ollama
   REPLY_POOL_PATH     事前生成のセリフプール (既定: このファイルの隣の reply_pool.json)。無い・壊れているときは従来どおり生成する
   MOOD_POOL           1=気分ボタンの返答をプールから即答 [既定]、0=従来どおり LLM で生成   [2026-12-11 テンポ改善で追加]
   CHATTER_POOL        1=待機中のひとりごとをプールから即答 [既定]、0=従来どおり LLM で生成 [2026-12-11 テンポ改善で追加]
+  LLM_OFF             1=/api/mood・/api/chatter で Ollama を一切呼ばない (プール → 固定文)。既定 0   [2026-12-11 全音声化で追加]
+                      (/api/talk と /api/point は対象外。プール・固定文は voice_bridge の /announce で事前合成 wav を鳴らす)
 班員の原本は third_party/team_ipad_voice_2026-11-30/ipad_talk/ にそのまま残してある。
 差分: 環境変数3つ (TALK_BRIDGE_URL / OLLAMA_URL / TALK_OLLAMA_MODEL) と、管理画面連携の薄い追加
 (GET /api/info と POST /api/accept、受付が無効のときの拒否)。既定は原本と同じ動作 (受付=有効)。
 """
 
+import collections
 import json
 import math
 import os
@@ -139,6 +142,14 @@ RECOMMEND_TEXT = "おばあちゃんのおすすめは{name}だよ"
 TAP_TEXT = "それも、おいしそうだよねぇ"
 # 気分画面のひとりごとで定期的に流す自己紹介 (共通文。/api/discard では破棄しない)
 INTRO_TEXT = "食堂のメニューおすすめロボット、のこさへんだよ。"
+# 気分ボタンを押した直後の待ち文 (ページが /api/play kind=waiting で鳴らす。/api/prepare で事前合成) [2026-12-11 全音声化で追加]
+WAITING_TEXT = "ちょっとまってね。いまのおすすめを考えてるよ。"
+# プール・固定文を /announce で鳴らすときの id (voice_bridge の制約: 小文字始まり・[a-z0-9_]・32字以内)。
+# 同じ id の待ちは最新だけ残るので、待ち文 (mood_waiting) とは別の id にして、待ち文の後ろに並ばせる
+MOOD_REPLY_ANNOUNCE_ID = "mood_reply"
+CHATTER_ANNOUNCE_ID = "mood_chatter"
+# LLM で生成した返答を /speak で鳴らす前に、待ち文などのアナウンスが鳴り終わるのを待つ上限 (秒)
+ANNOUNCE_QUIET_WAIT_MAX_SEC = 8.0
 # 日付なしモードの A/B/C (固定メニュー MEALS)
 DEFAULT_SLOT_MEALS = {"A": "salmon", "B": "soup", "C": "curry"}
 # /api/playback: アナウンスを頼んでから鳴り終わるまでの見積もり (秒)。bridge の状態が取れなくても
@@ -385,6 +396,8 @@ def _env_flag(name, default="1"):
 
 MOOD_POOL = _env_flag("MOOD_POOL")
 CHATTER_POOL = _env_flag("CHATTER_POOL")
+# 1 のとき /api/mood・/api/chatter は Ollama を一切呼ばない (プールが使えなければ固定文) [2026-12-11 全音声化で追加]
+LLM_OFF = _env_flag("LLM_OFF", "0")
 POOL_PLACEHOLDER_RE = re.compile(r"\{(\w*)\}")
 _pool_state = {"key": None, "data": {}}  # key はファイルの (mtime, size)。変わったら読み直す
 _pool_last = {}                          # カテゴリごとに直前に使った文 (連続使用を避ける)
@@ -1071,7 +1084,7 @@ def announce_state_busy(state):
     for key in ("playing", "busy", "speaking", "now_playing"):
         if state.get(key):
             return True
-    for key in ("queue_length", "queued", "once_queue", "once_pending"):
+    for key in ("queue_length", "queued", "once_queue", "once_pending", "pending_once"):
         v = state.get(key)
         if isinstance(v, bool):
             continue
@@ -1080,10 +1093,19 @@ def announce_state_busy(state):
     return False
 
 
-def mark_announce_started(text):
-    """/api/play で鳴らした文の鳴り終わりの見積もりを記録する。"""
+def mark_announce_started(text, queued=False):
+    """/api/play で鳴らした文の鳴り終わりの見積もりを記録する。
+    queued=True は「いま鳴っている (はずの) アナウンスの後ろに並んだ」文: 見積もりの終わりから数える。"""
     with _announce_lock:
-        _announce_est["until"] = time.monotonic() + ANNOUNCE_LEAD_SEC + ANNOUNCE_SEC_PER_CHAR * len(text)
+        now = time.monotonic()
+        start = max(now, _announce_est["until"]) if queued else now
+        _announce_est["until"] = start + ANNOUNCE_LEAD_SEC + ANNOUNCE_SEC_PER_CHAR * len(text)
+
+
+def announce_estimated_remaining():
+    """/api/play などで鳴らしたアナウンスが鳴り終わるまでの見積もり (秒、0 以上)。"""
+    with _announce_lock:
+        return max(0.0, _announce_est["until"] - time.monotonic())
 
 
 def announce_estimated_busy():
@@ -1094,6 +1116,48 @@ def announce_estimated_busy():
 def clear_announce_estimate():
     with _announce_lock:
         _announce_est["until"] = 0.0
+
+
+# ---- プール・固定文を事前合成 wav で鳴らす (/announce) [2026-12-11 全音声化で追加] ----
+# voice_bridge のアナウンスは1本のワーカーが順番に鳴らす (重ならない)。urgent=true は発話 (/speak) の待ちを無視するだけで、
+# 先に並んだアナウンス (気分ボタンの待ち文など) を追い越したり止めたりはしない。cached_only=false なので、
+# 事前合成の wav が無い文はその場で合成して鳴る (音が欠けない)。
+def announce_line(once_id, text):
+    """text を /announce で1回鳴らすよう頼む。受付の成否を (ok, muted) で返す (例外は投げない)。"""
+    try:
+        res = bridge_post("/announce", {"id": once_id, "text": text, "cached_only": False, "urgent": True})
+    except Exception as e:
+        log(f"announce: id={once_id} failed: {describe_error(e)}")
+        return False, False
+    muted = isinstance(res, dict) and res.get("muted") is True
+    if not muted:
+        mark_announce_started(text, queued=True)
+    return True, muted
+
+
+def wait_announce_quiet(max_sec=ANNOUNCE_QUIET_WAIT_MAX_SEC):
+    """/speak で鳴らす前に、見積もり上のアナウンス (待ち文など) が鳴り終わるまで待つ (最大 max_sec 秒)。待った秒数を返す。"""
+    wait = min(max_sec, announce_estimated_remaining())
+    if wait > 0:
+        time.sleep(wait)
+    return wait
+
+
+# /api/chatter が返した固定文 (プール・固定フォールバック)。/api/say でこの文が来たら /announce で鳴らす
+# (LLM で生成した文は従来どおり /speak。アナウンスのキャッシュを生成文で埋めないため)
+_fixed_chatter = collections.deque(maxlen=32)
+_fixed_chatter_lock = threading.Lock()
+
+
+def remember_fixed_chatter(text):
+    with _fixed_chatter_lock:
+        if text not in _fixed_chatter:
+            _fixed_chatter.append(text)
+
+
+def is_fixed_chatter(text):
+    with _fixed_chatter_lock:
+        return text in _fixed_chatter
 
 
 def ollama_generate(user_text):
@@ -1408,10 +1472,21 @@ class TalkHandler(BaseHTTPRequestHandler):
         # 5. 結果を返す
         self._send_json(200, {"ok": True, "reply": reply, "llm_ms": llm_ms})
 
-    def _speak_ok(self, text, tag):
-        """発声を依頼し、成否を bool で返す (失敗しても例外は投げない)。"""
+    def _speak_ok(self, text, tag, announce_id=None, after_announce=False):
+        """発声を依頼し、成否を bool で返す (失敗しても例外は投げない)。
+        announce_id を渡すと /announce (事前合成 wav、無ければその場で合成) で鳴らし、受付の成否を返す。
+        after_announce=True は /speak の前に、待ち文などのアナウンスが鳴り終わるまで待つ (重ならないように)。"""
+        if announce_id is not None:
+            ok, muted = announce_line(announce_id, text)
+            log(f"{tag}: audio=announce id={announce_id} ok={ok} muted={muted}")
+            return ok
+        if after_announce:
+            waited = wait_announce_quiet()
+            if waited:
+                log(f"{tag}: waited {waited:.1f}s for announce before speak")
         try:
             bridge_speak(text)
+            log(f"{tag}: audio=speak")
             return True
         except Exception as e:
             log(f"{tag}: speak failed (continuing): {describe_error(e)}")
@@ -1441,15 +1516,16 @@ class TalkHandler(BaseHTTPRequestHandler):
 
         # プールが使えれば即答 (MOOD_POOL=0 またはプールが無ければ従来どおり生成)
         pooled = pool_mood_reply(key, MEALS[meal_id]["name"]) if MOOD_POOL else None
+        parsed = None
         if pooled:
             say, reason = pooled
             if reason is None:
                 reason = mood["reason"] if meal_id == mood["meal"] else "今日のおすすめよ。"
             llm_ms = 0
         else:
-            # 生成 → 2行パース。駄目なら1回だけ生成し直し、それでも駄目なら固定文。
+            # 生成 → 2行パース。駄目なら1回だけ生成し直し、それでも駄目なら固定文。LLM_OFF=1 なら生成せず固定文。
             sold = live.soldout_names(stock)
-            parsed, llm_ms = self._generate_two_lines(
+            parsed, llm_ms = (None, 0) if LLM_OFF else self._generate_two_lines(
                 build_mood_prompt(key, meal_id, stock),
                 extra_check=(lambda p: not any(n in p[0] for n in sold)) if sold else None,
             )
@@ -1461,9 +1537,11 @@ class TalkHandler(BaseHTTPRequestHandler):
             else:
                 say, reason = mood["say"], mood["reason"]
                 log("mood: using fallback text")
-        log(f"mood: say={say!r} reason={reason!r} llm_ms={llm_ms} pool={int(bool(pooled))}")
+        generated = not pooled and bool(parsed)  # LLM の生成文だけ /speak。プール・固定文は事前合成 wav (/announce)
+        log(f"mood: say={say!r} reason={reason!r} llm_ms={llm_ms} pool={int(bool(pooled))} llm_off={int(LLM_OFF)}")
 
-        speak_ok = self._speak_ok(say, "mood")
+        speak_ok = self._speak_ok(say, "mood", announce_id=None if generated else MOOD_REPLY_ANNOUNCE_ID,
+                                  after_announce=generated)
         res = {"ok": True, "say": say, "reason": reason, "meal": meal_id, "llm_ms": llm_ms, "speak_ok": speak_ok}
         if stock:
             res["stock"] = live.stock_public(stock)
@@ -1503,6 +1581,7 @@ class TalkHandler(BaseHTTPRequestHandler):
         if MOOD_POOL:
             slot = pool_day_slot(key, fixed, stock)
             pooled = pool_day_mood_reply(key, day, slot)
+        parsed = None
         if pooled:
             say, point = pooled
             llm_ms = 0
@@ -1518,7 +1597,7 @@ class TalkHandler(BaseHTTPRequestHandler):
                 extra_check = lambda p: any(
                     day_meal(day, slot)["name"] in p[0] for slot in MENU_SLOTS
                 ) and not any(n in p[0] for n in sold)
-            parsed, llm_ms = self._generate_two_lines(
+            parsed, llm_ms = (None, 0) if LLM_OFF else self._generate_two_lines(
                 build_day_mood_prompt(key, day, fixed, stock), extra_check=extra_check,
             )
             if parsed:
@@ -1529,9 +1608,12 @@ class TalkHandler(BaseHTTPRequestHandler):
                 say = DAY_MOOD_FALLBACK_SAY.format(name=day_meal(day, slot)["name"])
                 point = best_point_fallback(day, slot)
                 log("mood: using fallback text")
-        log(f"mood: slot={slot} say={say!r} point={point!r} llm_ms={llm_ms} pool={int(bool(pooled))}")
+        generated = not pooled and bool(parsed)  # LLM の生成文だけ /speak。プール・固定文は事前合成 wav (/announce)
+        log(f"mood: slot={slot} say={say!r} point={point!r} llm_ms={llm_ms} pool={int(bool(pooled))} "
+            f"llm_off={int(LLM_OFF)}")
 
-        speak_ok = self._speak_ok(say, "mood")
+        speak_ok = self._speak_ok(say, "mood", announce_id=None if generated else MOOD_REPLY_ANNOUNCE_ID,
+                                  after_announce=generated)
         # reason はページ側の互換のため、point と同じ文を入れる
         res = {
             "ok": True, "say": say, "reason": point, "point": point, "meal": slot, "date": date,
@@ -1704,7 +1786,7 @@ class TalkHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "dropped": dropped, "texts": len(texts)})
 
     def _handle_prepare(self):
-        """POST /api/prepare {"date"?}: その日の7つの固定文の wav を bridge に事前合成させる (待たない)。"""
+        """POST /api/prepare {"date"?}: その日の7つの固定文と気分ボタンの待ち文 (計8つ) の wav を bridge に事前合成させる (待たない)。"""
         req = self._read_json()
         if req is None:
             req = {}  # 本文なし = 日付なしモード
@@ -1713,8 +1795,9 @@ class TalkHandler(BaseHTTPRequestHandler):
         if names is None:
             return
         texts = announce_texts(names)
+        # 待ち文は応答の texts には入れない (応答の形を変えない)。bridge の /announce_prepare は1回8文まで
         order = [texts["A"], texts["B"], texts["C"], texts["greeting"], texts["thanks"], texts["tap"],
-                 texts["intro"]]
+                 texts["intro"], WAITING_TEXT]
         _prepared["texts"] = order
         try:
             bridge_post("/announce_prepare", {"texts": order, "start": True})
@@ -1748,7 +1831,7 @@ class TalkHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"ready": prepare_ready(items, texts), "state": state, "items": items})
 
     def _handle_play(self):
-        """POST /api/play {"kind": "greeting"|"thanks"|"tap"|"intro"|"recommend", "date"?, "slot"?}: 事前合成した wav を1回鳴らす。"""
+        """POST /api/play {"kind": "greeting"|"thanks"|"tap"|"intro"|"waiting"|"recommend", "date"?, "slot"?}: 事前合成した wav を1回鳴らす。"""
         req = self._read_json()
         if req is None:
             self._send_json(400, {"ok": False, "error": "invalid JSON body"})
@@ -1762,6 +1845,8 @@ class TalkHandler(BaseHTTPRequestHandler):
             text = TAP_TEXT
         elif kind == "intro":
             text = INTRO_TEXT
+        elif kind == "waiting":
+            text = WAITING_TEXT
         elif kind == "recommend":
             date = req.get("date")
             slot = req.get("slot")
@@ -1776,7 +1861,7 @@ class TalkHandler(BaseHTTPRequestHandler):
                 return
             text = RECOMMEND_TEXT.format(name=names[slot])
         else:
-            self._send_json(400, {"ok": False, "error": "kind must be one of: greeting, thanks, tap, intro, recommend"})
+            self._send_json(400, {"ok": False, "error": "kind must be one of: greeting, thanks, tap, intro, waiting, recommend"})
             return
         try:
             res = bridge_post("/announce", {
@@ -1828,7 +1913,7 @@ class TalkHandler(BaseHTTPRequestHandler):
         text = pool_chatter_text(theme, meal) if CHATTER_POOL else None
         pooled = text is not None
         llm_ms = 0
-        if not pooled:
+        if not pooled and not LLM_OFF:
             try:
                 raw, llm_ms = ollama_generate_prompt(build_chatter_prompt(theme, meal), num_predict=CHATTER_NUM_PREDICT)
                 text = sanitize_chatter(raw)
@@ -1839,12 +1924,15 @@ class TalkHandler(BaseHTTPRequestHandler):
         fallback = text is None
         if fallback:
             text = random.choice(CHATTER_FALLBACKS[screen])
+        if pooled or fallback:
+            remember_fixed_chatter(text)  # /api/say で来たら事前合成 wav (/announce) で鳴らす
         log(f"chatter: screen={screen} theme={theme} slot={scenario_slot} req_slot={req.get('slot')!r} "
-            f"text={text!r} fallback={fallback} llm_ms={llm_ms} pool={int(pooled)}")
+            f"text={text!r} fallback={fallback} llm_ms={llm_ms} pool={int(pooled)} llm_off={int(LLM_OFF)}")
         self._send_json(200, {"ok": True, "text": text, "theme": theme, "fallback": fallback, "llm_ms": llm_ms})
 
     def _handle_say(self):
-        """POST /api/say {"text"}: 固定文 (生成しない) を発声する。ページがひとりごとを喋らせるのに使う。"""
+        """POST /api/say {"text"}: 固定文 (生成しない) を発声する。ページがひとりごとを喋らせるのに使う。
+        /api/chatter が返したプール・固定文なら /announce (事前合成 wav) で、それ以外 (LLM の生成文など) は /speak で鳴らす。"""
         req = self._read_json()
         if req is None:
             self._send_json(400, {"ok": False, "error": "invalid JSON body"})
@@ -1855,13 +1943,28 @@ class TalkHandler(BaseHTTPRequestHandler):
         if not isinstance(text, str) or not (1 <= len(text) <= SAY_MAX_CHARS):
             self._send_json(400, {"ok": False, "error": f"text must be a string of 1..{SAY_MAX_CHARS} chars"})
             return
+        if is_fixed_chatter(text):
+            try:
+                res = bridge_post("/announce", {
+                    "id": CHATTER_ANNOUNCE_ID, "text": text, "cached_only": False, "urgent": True,
+                })
+            except Exception as e:
+                log(f"say: announce failed: {describe_error(e)}")
+                self._send_json(502, {"ok": False, "error": f"voice_bridge: {describe_error(e)}"})
+                return
+            muted = isinstance(res, dict) and res.get("muted") is True
+            if not muted:
+                mark_announce_started(text, queued=True)
+            log(f"say: text={text!r} audio=announce pool=1 muted={muted}")
+            self._send_json(200, {"ok": True})
+            return
         try:
             bridge_speak(text)
         except Exception as e:
             log(f"say: speak failed: {describe_error(e)}")
             self._send_json(502, {"ok": False, "error": f"voice_bridge: {describe_error(e)}"})
             return
-        log(f"say: text={text!r}")
+        log(f"say: text={text!r} audio=speak")
         self._send_json(200, {"ok": True})
 
     def _handle_info(self):

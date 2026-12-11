@@ -1,108 +1,204 @@
-# 気分返答・ひとりごとの事前生成プール化パッチ（yukun向け適用手順）
+# 気分返答・ひとりごとの全音声化パッチ v2（yukun向け適用手順）
 
-作成: 2026-12-11 ／ 対象: `yukun_release_20261208` ブランチの `ipad_talk/talk_server.py`
+作成: 2026-12-11 ／ 対象: `ipad_talk/talk_server.py` と `ipad_talk/mood.html`（`yukun_release_20261208` 基準）
 
-## 1. 目的
-八塚さんから「会話のテンポが悪い」と指摘がありました。気分ボタンの返答（`/api/mood`）と待機中のひとりごと（`/api/chatter`）は、
-いまはその場で qwen2.5:7b に生成させているので、返答まで数秒かかります。
-このパッチを当てると、**事前に用意したセリフプール（`reply_pool.json`）から選んで即答**するようになります（`llm_ms=0`）。
-LLM生成はフォールバックとして残してあり、環境変数ひとつで従来の動作に戻せます。
+## 1. 何が変わるか（v1 からの追加分）
+v1（セリフプール即答）に加えて、次の3点を入れました。
 
-- エンドポイント、応答JSONのキー、既存の固定文（GREETING_TEXT など）は変えていません。ページ側（mood.html など）の変更もありません。
-- 変わるのは `say` / `reason` / `point` / `text` の文面の出どころだけです。
+1. **LLM を使わずに全部を音声にできる**：環境変数 `LLM_OFF=1` を付けると、`/api/mood` と `/api/chatter` は Ollama を一切呼びません。
+   プールの文、プールが使えないときは既存の固定文（気分の say/reason、`CHATTER_FALLBACKS`、`best_point_fallback` など）で返します。
+2. **プールの文と固定文は事前合成 wav で鳴らす**：気分の返事とひとりごとを、bridge の `/speak`（その場で合成）ではなく
+   `/announce`（アナウンスのキャッシュにある wav を再生）で鳴らします。wav が無い文はその場で合成して鳴るので、音が欠けることはありません。
+3. **待ち文にも音声が付く**：気分ボタンを押したときの「ちょっとまってね。いまのおすすめを考えてるよ。」は、これまで吹き出しに出るだけでした。
+   今回から事前合成の wav が鳴り、そのあとに気分の返事の wav が続きます。
+
+変えていないもの：エンドポイント（`/api/play` の kind に `waiting` が1つ増えただけ）、応答JSONの形とキー（`say`/`reason`/`point`/`llm_ms`/`speak_ok` など）、既存の固定文。
+`speak_ok` には、`/announce` で鳴らした場合は bridge が受け付けたかどうかが入ります。
+
+**対象外**：`/api/talk`（マイク会話）と `/api/point` はこれまでどおり LLM を使います。`LLM_OFF=1` でも変わりません。
+`/api/nudge` もこれまでどおり `/speak` です。
 
 ## 2. 同梱物
 | ファイル | 内容 |
 |---|---|
-| `talk_server_pool.patch` | `ipad_talk/talk_server.py` に対する unified diff（a/ b/ 形式、5ハンク） |
-| `talk_server_patched.py` | パッチ適用後の全文（検収用。手作業で差し替える場合にも使えます） |
-| `reply_pool.json` | セリフプール（97本） |
-| `セリフ一覧.md` | プールの全セリフ（八塚さんの確認用） |
+| `talk_server_pool2.patch` | `ipad_talk/talk_server.py` の 12/08 版に対する unified diff（v1 も含む累積、16ハンク） |
+| `talk_server_patched2.py` | 上のパッチを当てたあとの全文 |
+| `mood_pool.patch` | `ipad_talk/mood.html` の 12/08 版に対する unified diff（4ハンク） |
+| `mood_patched.html` | 上のパッチを当てたあとの全文 |
+| `reply_pool.json` / `セリフ一覧.md` | セリフプール（v1 と同じ） |
+| 音声 zip（別送） | 事前合成した wav 955本 |
 
-## 3. 適用方法
+## 3. 音声ファイル（955本）の置き場所と、必ず設定する環境変数
+- 別送の zip を展開して、中の `*.wav` を Jetson の **`~/.nokosahen_announce_cache/`** にそのまま置いてください（サブフォルダは作らない）。
+  ファイル名は voice_bridge のキャッシュキー（`sha256([文言, タグ])` の先頭32文字）です。名前を変えると当たりません。
+- **重要**：bridge のアナウンスキャッシュは上限が**既定64件**です。新しい wav を1本でも保存すると、上限を超えた古いものから消されます。
+  955本を置いたまま既定のままだと、最初の合成のタイミングで大半が消えます。**voice_bridge の起動環境に次の2つを必ず設定してください**：
+  ```sh
+  VOICE_ANNOUNCE_CACHE_MAX=2000
+  VOICE_ANNOUNCE_CACHE_MAX_MB=600
+  ```
+  （systemd なら `Environment=` に追加して `daemon-reload` → bridge を再起動。設定したかは bridge の `/announce_state` の `cache` で確認できます）
+- **キャッシュキーについて**：キーは「文言＋話者＋合成パラメータ＋読み辞書（`food_dict.json` の readings）」のハッシュです。
+  今回の wav は 話者27・speedScale 0.85・pitchScale -0.04・intonationScale 2.0・prePhonemeLength 0.08・postPhonemeLength 0.12・読み辞書 `kana:e7d822ab` で作っています。
+  bridge 側の話者・パラメータや `food_dict.json` の readings を変えるとキーが変わり、事前音声が当たらなくなります。
+  その場合も**その場で合成して鳴るだけで、音は出ます**（返事が少し遅れる）。readings を直したら、音声を作り直すか、
+  一度鳴らせばその場合成した wav がキャッシュに入ります。
+- `/api/discard`（開始画面に戻るボタン）はこれまでどおり「おすすめは○○だよ」の wav を消します。次の `/api/prepare` で作り直されるので問題ありません。
 
-### A. git apply（推奨）
-```sh
-cd <リポジトリのルート>
-git checkout yukun_release_20261208
-git apply --check /path/to/talk_server_pool.patch   # 当たるか確認（何も出なければOK）
-git apply /path/to/talk_server_pool.patch
-cp /path/to/reply_pool.json ipad_talk/reply_pool.json
-python3 -m py_compile ipad_talk/talk_server.py
-```
-`--check` で失敗したら、ブランチの talk_server.py が 12/08 版から変わっています。その場合は B の手作業で入れてください。
+## 4. 待ち文 → 返事の順番（設計判断）
+**方式：ページ（mood.html）が待ち文をすぐ鳴らし、その受付を待ってから `/api/mood` を呼ぶ。返事の順番待ちは bridge のアナウンスの列に任せる。**
 
-### B. 手作業
-差分は5か所です（行番号は原本のもの）。
+`announce_engine.py` を読んで確認した挙動：
+- 1回再生（`/announce`）は、1本のワーカーが**届いた順に1本ずつ**鳴らします。再生中は次を始めないので、2本が重なることはありません。
+- `urgent=true` は「`/speak` の発話が終わるのを待たない」という意味だけで、先に並んでいるアナウンスを追い越したり止めたりはしません。
+- 同じ `id` の待ちは最新の1本だけ残ります。→ 待ち文は `mood_waiting`、返事は `mood_reply`、ひとりごとは `mood_chatter` と別の id にしました。
+- 待ちが20秒（`ONCE_MAX_WAIT_SEC`）を超えると捨てられます。待ち文は約4.8秒なので、返事が捨てられることはありません。
+- `cached_only=true` で wav が無いときは、黙って捨てられます（待ち文はこちら＝既存の `/api/play` と同じ）。返事は `cached_only=false` なので必ず鳴ります。
 
-1. **冒頭のdocstring（21行付近）**：環境変数の説明に `REPLY_POOL_PATH` / `MOOD_POOL` / `CHATTER_POOL` の3行を足す（説明だけ）。
-2. **`def log(msg)` の直後（371行付近）**：`# ---- 事前生成のセリフプール` から `pool_chatter_text()` までのブロック（約120行）をそのまま追加。
-   `talk_server_patched.py` の 375〜495 行がそのブロックです。
-3. **`_handle_mood`（1313行付近）**：生成の部分を `if pooled: ... else: <従来の生成とフォールバック>` で囲む。末尾のログに `pool=` を足す。
-4. **`_handle_mood_day`（1364行付近）**：同じく、先に `pool_day_slot()` でスロットを決めて `pool_day_mood_reply()` を試し、
-   駄目なら従来の流れ（`else:` の中に従来コードをそのまま1段インデント）。ログに `pool=` を足す。
-5. **`_handle_chatter`（1681行付近）**：`text = None` の代わりに `pool_chatter_text()` を試し、取れなかったときだけ従来の Ollama 生成。ログに `pool=` を足す。
+このため、**`/announce` の受付さえ「待ち文 → 返事」の順になっていれば、返事は待ち文が鳴り終わった直後に鳴り、重ならず、どちらも欠けません**。
+ページで `/api/play {kind:"waiting"}` と `/api/mood` を同時に投げると、プール即答の `/api/mood` の方が先に bridge に届くことがあるので、
+ページは `/api/play` の応答（＝bridge が受け付けた）を待ってから `/api/mood` を呼びます（増える待ちはローカルの往復1回分だけ）。
+サーバ側でスリープして遅らせる方式は、待ち文の実際の長さが分からず見積もり頼みになるので、プールの経路では採りませんでした。
 
-いちばん確実なのは、ブランチの talk_server.py が 12/08 版のままなら `talk_server_patched.py` をそのまま `ipad_talk/talk_server.py` に上書きする方法です。
+補足：
+- **LLM で生成した返事（`MOOD_POOL=0` かつ `LLM_OFF=0` のとき）だけは `/speak` で鳴らす**ので、bridge の列に並びません。
+  この場合はサーバが、待ち文の鳴り終わりの見積もり（最大8秒）まで待ってから `/speak` します（`_speak_ok(after_announce=True)`）。
+- ページは待ち文が鳴っているあいだ（`WAITING_HOLD_MS` = 4800ms、待ち文の wav の長さ）は「考え中」の顔と吹き出しのままにして、
+  その後に返事の吹き出しとメニュー画面に切り替えます（返事の wav が鳴り始めるのと同じ頃）。待ち文の再生を頼めなかったとき・ミュートのときは待ちません。
+  待ち文の文言や話速を変えたら、この値も合わせてください。
+- 返事・ひとりごとの「鳴り終わり見積もり」は、先に並んでいるアナウンスの見積もりの後ろに足します。また `/api/playback` は bridge の
+  `/announce_state` の `pending_once`（並んでいる1回再生）も見るようにしました。これで、返事の前にひとりごとが割り込むことはありません。
 
-### Jetson への反映
-`ipad_talk/talk_server.py` と `ipad_talk/reply_pool.json` を Jetson の同じフォルダに置いて、talk_server を再起動してください。
-プールの読み込み自体は再起動不要です（mtime を見て読み直すので、セリフの差し替えは JSON の上書きだけで反映されます）。
+## 5. どの文が何で鳴るか
+| 文 | 鳴らし方 |
+|---|---|
+| あいさつ・お礼・タップ・自己紹介・おすすめ・**待ち文** | `/api/play` → `/announce`（`cached_only=true`、wav が無ければ鳴らない＝従来どおり） |
+| 気分の返事（プール・固定文） | `/api/mood` の中で `/announce`（id `mood_reply`、`cached_only=false`, `urgent=true`） |
+| 気分の返事（LLM 生成） | 従来どおり `/speak`（待ち文の終わりまで待ってから） |
+| ひとりごと（プール・固定文） | ページが `/api/say` → サーバが `/announce`（id `mood_chatter`、`cached_only=false`, `urgent=true`） |
+| ひとりごと（LLM 生成）、その他 `/api/say` の文 | 従来どおり `/speak` |
 
-## 4. 環境変数
+`/api/say` は「直近に `/api/chatter` が返したプール・固定文（最大32本を記憶）」と同じ文のときだけ `/announce` にします。
+LLM の生成文をアナウンスのキャッシュに入れない（キャッシュを生成文で埋めない）ためです。
+
+## 6. 音量の注意
+`/announce` の経路は bridge の **announce_volume（既定 3.5）** で鳴ります。これまでの `/speak` の **speech_volume（既定 5.0）** より
+小さく聞こえる可能性があります。コードでは音量を変えていません。気になる場合は bridge の **`/voice_levels`** で announce の音量を上げてください。
+
+## 7. 環境変数（talk_server）
 | 変数 | 既定 | 意味 |
 |---|---|---|
-| `REPLY_POOL_PATH` | talk_server.py と同じフォルダの `reply_pool.json` | プールの場所 |
-| `MOOD_POOL` | `1` | `0`（または false/off/no）で `/api/mood` を従来のLLM生成に戻す |
-| `CHATTER_POOL` | `1` | `0` で `/api/chatter` を従来のLLM生成に戻す |
+| `LLM_OFF` | `0` | `1` で `/api/mood`・`/api/chatter` は Ollama を一切呼ばない |
+| `MOOD_POOL` | `1` | `0` で `/api/mood` のプールを使わない |
+| `CHATTER_POOL` | `1` | `0` で `/api/chatter` のプールを使わない |
+| `REPLY_POOL_PATH` | talk_server.py の隣の `reply_pool.json` | プールの場所 |
 
-プールのファイルが無い・JSONが壊れている・該当カテゴリが空の場合も、例外にはならず**自動的に従来のLLM生成に進みます**（ログに `pool: ... using LLM generation`）。
+組み合わせ（`/api/mood` は `MOOD_POOL`、`/api/chatter` は `CHATTER_POOL` で読み替え）：
+| `LLM_OFF` | `*_POOL` | 返事の出どころ | 鳴らし方 | LLM |
+|---|---|---|---|---|
+| 1 | 1 | プール → 使えなければ固定文 | 全部 `/announce` | 呼ばない |
+| 1 | 0 | 固定文のみ | 全部 `/announce` | 呼ばない |
+| 0 | 1（既定） | プール → 使えなければ LLM 生成 → 固定文 | プール・固定文は `/announce`、生成文は `/speak` | プールが使えないときだけ |
+| 0 | 0 | LLM 生成 → 固定文（12/08 版と同じ） | 固定文は `/announce`、生成文は `/speak` | 呼ぶ |
 
-## 5. 戻し方
-- **すぐ戻す（コードはそのまま）**：`MOOD_POOL=0 CHATTER_POOL=0` を付けて talk_server を再起動。または `reply_pool.json` をどけるだけでも従来動作になります（再起動不要）。
-- **コードごと戻す**：`git apply -R /path/to/talk_server_pool.patch`（または `git checkout -- ipad_talk/talk_server.py`）。
+「LLM で全く生成しない・全部音声」の版は **`LLM_OFF=1`（プールは既定のまま）** です。
 
-## 6. 動作確認（curl）
-Jetson 上で（既定ポート 8200）：
+## 8. 適用方法
+### A. ブランチ `reply-pool-20261211`（v1 が入っている）に追加コミットする場合
+このブランチの `ipad_talk/talk_server.py` は v1 適用済み（`talk_server_patched.py` とバイト一致を確認済み）です。
 ```sh
-# 気分ボタン（日付なし）: llm_ms が 0、say に meal のメニュー名が入っていること
-curl -s -X POST http://127.0.0.1:8200/api/mood -H 'Content-Type: application/json' -d '{"mood":"calm"}'
-
-# 気分ボタン（日付モード）: point に {value} の実際の値（例 26.2g）が入っていること。date は menu.json にある日付に置き換える（手元の menu.json では 2026-06-08〜12）
-curl -s -X POST http://127.0.0.1:8200/api/mood -H 'Content-Type: application/json' -d '{"mood":"happy","date":"2026-06-08"}'
-
-# ひとりごと: fallback が false、llm_ms が 0
-curl -s -X POST http://127.0.0.1:8200/api/chatter -H 'Content-Type: application/json' -d '{"screen":"mood"}'
-curl -s -X POST http://127.0.0.1:8200/api/chatter -H 'Content-Type: application/json' -d '{"screen":"meal"}'
+cd <リポジトリのルート>
+git checkout reply-pool-20261211
+# talk_server.py: v1 を外して v2（累積）を当てる。全文差し替えでも同じ結果
+git apply -R ipad_talk/talk_server_pool.patch
+git apply /path/to/talk_server_pool2.patch          # または: cp /path/to/talk_server_patched2.py ipad_talk/talk_server.py
+# mood.html: 12/08 版のままなので、そのまま当たる
+git apply --check /path/to/mood_pool.patch && git apply /path/to/mood_pool.patch
+cp /path/to/talk_server_pool2.patch /path/to/mood_pool.patch ipad_talk/
+python3 -m py_compile ipad_talk/talk_server.py
+git add ipad_talk/ && git commit -m "ipad_talk: 気分返答・ひとりごとを事前合成wavで鳴らす (LLM_OFF, 待ち文の音声化)"
 ```
-注意：`/api/mood` は実際に voice_bridge で発声します。受付が無効（`TALK_ACCEPT=0`）だと 503 になります。
+### B. `yukun_release_20261208` に直接当てる場合
+```sh
+git apply --check /path/to/talk_server_pool2.patch /path/to/mood_pool.patch
+git apply /path/to/talk_server_pool2.patch /path/to/mood_pool.patch
+cp /path/to/reply_pool.json ipad_talk/reply_pool.json
+```
+`--check` で失敗したら、ブランチのファイルが 12/08 版から変わっています。その場合は `talk_server_patched2.py` / `mood_patched.html` と見比べて手で入れてください。
 
-ログの確認：`mood: ... pool=1`、`chatter: ... fallback=False llm_ms=0 pool=1` が出ていればプールが使われています。
-`pool=0` なら従来生成です（スイッチ・ファイルの場所を確認）。
+### Jetson への反映
+1. `ipad_talk/talk_server.py`・`ipad_talk/mood.html`・`ipad_talk/reply_pool.json` を Jetson の同じ場所へ。
+2. 音声 wav 955本を `~/.nokosahen_announce_cache/` へ（3章）。
+3. voice_bridge の環境に `VOICE_ANNOUNCE_CACHE_MAX=2000` と `VOICE_ANNOUNCE_CACHE_MAX_MB=600` を入れて bridge を再起動（3章）。
+4. talk_server を `LLM_OFF=1` 付きで再起動。iPad のページは再読み込み（mood.html が変わったため）。
 
-## 7. 挙動の詳細と注意点
-- **日付なし `/api/mood`**：おすすめメニューの決め方は従来どおり（気分の既定メニュー、売り切れなら `live.pick_slot` で別の品）。
-  `say` は `mood_say[気分]` から、`reason` は `point.none` から選びます（日付なしでは栄養値が無いため比較しない文）。
-- **日付モード `/api/mood`**：シナリオ固定（`current_scenario_slot()`、売り切れなら解除）があればそのスロット。
-  無ければ **気分の既定メニュー → `DEFAULT_SLOT_MEALS` の逆引きでスロットを決める**（happy/unsure→A、calm→B、change→C）。
-  従来はLLMがその日の3品から選んでいたので、**日付モードでは「気分→A/B/C」の対応が固定**になります。
-  `point` は `_menu_strength_key()` で決まった強み（protein/salt/kcal）の文に `menu_strength()` の値を入れます。強みが無ければ `point.none`。
-- **`/api/chatter`**：テーマの決め方（ランダム、steer はシナリオ時のみ）は従来どおり。`{name}` 入りの文は meal があるときだけ選ばれます。
-- **連続回避**：カテゴリごとに直前の文を覚えて、候補が2本以上あれば同じ文を続けません（メモリ内のみ）。
-- **プールの検証**：`{name}` 必須のカテゴリで `{name}` が無い文、知らないプレースホルダ（`{foo}` など）を含む文、文字列でない要素は自動で飛ばします。
-- **発声の待ち時間**：短くなるのはLLM生成の数秒分です。voice_bridge の音声合成（`/speak`）の時間は残ります。
-  さらに詰めるなら、プールの文は固定なので `/announce_prepare` で事前合成しておく方式にできます（今回は未対応）。
-- **`idle_callout`（18本）は今回 talk_server からは使っていません**。将来の使い方の案：
-  ページ側で一定時間だれも操作していないときに、サーバに `POST /api/idle` のような口を作って `pool_pick("idle_callout"…)` で1本返し、
-  ページが `/api/say` で発声する。`{name}` 入りの文はおすすめスロットのメニュー名で置き換える。
-  （`pool_pick` は section 直下がリストの形には対応していないので、`idle_callout` を使うときは小さな分岐を足してください。）
-- セリフの差し替えは `reply_pool.json` の編集だけで済みます。`{name}`・`{value}` の書き方と、「余っている」等の表現を使わないルールは `セリフ一覧.md` 冒頭と BRIEF を参照。
+## 9. 戻し方
+- **LLM を使う動きに戻す**：`LLM_OFF=0`（または外す）で talk_server を再起動。
+- **v1 以前（12/08 版と同じ文の出し方）に戻す**：`LLM_OFF=0 MOOD_POOL=0 CHATTER_POOL=0`。
+  ただしこのコードのままだと、固定文（フォールバック）は `/announce` で鳴ります。完全に 12/08 版の鳴らし方に戻すならコードごと戻してください。
+- **コードごと戻す**：`git apply -R talk_server_pool2.patch mood_pool.patch`（またはコミットを revert）。
+  mood.html だけ戻すと待ち文の音が鳴らなくなるだけで、サーバとの組み合わせは壊れません（`waiting` を呼ばないだけ）。
 
-## 8. こちらで行った検証
-- 原本（talk_server_original.py）は実行・importしていません。
-- パッチが原本に当たること：原本のコピーに `git apply --check` / `git apply` と `patch` の両方で当て、結果が `talk_server_patched.py` とバイト一致することを確認。
-- `python3 -m py_compile talk_server_patched.py`：OK（構文確認のみ）。
-- 追加したプール部分だけを ast で取り出し、スタブ（menu_sync・メニュー・強み判定を差し替え）で検証：
-  JSONの本数・プレースホルダ・禁止語・文字数（長いメニュー名で置換しても最大42文字）、ファイル無し／壊れ／配列のときの空プール扱い、
-  mtime変更での読み直し、連続回避（300回連続で同じ文なし）、`{name}`/`{value}` の置換、日付モードのスロット決定（シナリオ優先・売り切れ回避）と強み別ポイント。
-- **未検証**：実機（Jetson・voice_bridge・Ollama・menu_sync 実物）での通し動作。上の curl で確認をお願いします。
+## 10. 動作確認（Jetson 上、既定ポート 8200。どれも実際に鳴ります）
+```sh
+# 0) 事前合成（待ち文を含む8文）。日付なしモードなら本文は {}
+curl -s -X POST http://127.0.0.1:8200/api/prepare -H 'Content-Type: application/json' -d '{}'
+curl -s http://127.0.0.1:8200/api/prepare/status            # ready が true になるまで
+
+# 1) 待ち文: {"ok": true, "text": "ちょっとまってね。…", "muted": false}
+curl -s -X POST http://127.0.0.1:8200/api/play -H 'Content-Type: application/json' -d '{"kind":"waiting"}'
+
+# 2) 待ち文 → 気分の返事（続けて打つ。待ち文が鳴り終わってから返事が鳴ること・重ならないこと）
+curl -s -X POST http://127.0.0.1:8200/api/play -H 'Content-Type: application/json' -d '{"kind":"waiting"}'; \
+curl -s -X POST http://127.0.0.1:8200/api/mood -H 'Content-Type: application/json' -d '{"mood":"calm"}'
+#    → llm_ms 0、speak_ok true。日付モード: -d '{"mood":"happy","date":"2026-06-10"}'
+
+# 3) ひとりごと: /api/chatter で文をもらい、その文を /api/say で鳴らす
+T=$(curl -s -X POST http://127.0.0.1:8200/api/chatter -H 'Content-Type: application/json' -d '{"screen":"mood"}' \
+    | python3 -c 'import sys,json;print(json.load(sys.stdin)["text"])')
+echo "$T"
+python3 -c 'import json,sys;print(json.dumps({"text":sys.argv[1]},ensure_ascii=False))' "$T" \
+  | curl -s -X POST http://127.0.0.1:8200/api/say -H 'Content-Type: application/json' --data-binary @-
+```
+ログで経路を確認できます：
+- `play: kind=waiting ... muted=False`
+- `mood: ... llm_ms=0 pool=1 llm_off=1` と `mood: audio=announce id=mood_reply ok=True muted=False`
+- `chatter: ... fallback=False llm_ms=0 pool=1 llm_off=1` と `say: text=... audio=announce pool=1`
+- LLM 経路のときは `mood: audio=speak` / `say: text=... audio=speak`。
+
+事前音声が当たっているかは bridge 側で確認できます：`/announce_state` の `cache` の `hits` が増え、`synth_count` が増えなければ全部キャッシュから鳴っています。
+`synth_count` が増えるなら、その文はその場合成です（3章のキーの話を確認）。
+
+## 11. 変更箇所（talk_server.py、v1 からの追加分）
+- docstring：`LLM_OFF` の説明。
+- 定数：`WAITING_TEXT`、`MOOD_REPLY_ANNOUNCE_ID="mood_reply"`、`CHATTER_ANNOUNCE_ID="mood_chatter"`、`ANNOUNCE_QUIET_WAIT_MAX_SEC=8.0`、`LLM_OFF`。
+- `announce_state_busy`：見るキーに `pending_once` を追加（bridge の実際のキー）。
+- `mark_announce_started(text, queued=False)`：`queued=True` なら見積もりを後ろに足す。`announce_estimated_remaining()` を追加。
+- 新規：`announce_line()`（`/announce` を cached_only=false・urgent=true で頼む）、`wait_announce_quiet()`、`remember_fixed_chatter()` / `is_fixed_chatter()`。
+- `_speak_ok`：`announce_id` / `after_announce` 引数を追加（既定は従来どおり `/speak`。`/api/nudge` は変更なし）。
+- `_handle_mood` / `_handle_mood_day`：`LLM_OFF` なら生成を飛ばして固定文へ。プール・固定文は `/announce`、生成文は待ってから `/speak`。ログに `llm_off=`。
+- `_handle_prepare`：bridge に頼む文に `WAITING_TEXT` を追加（計8文＝bridge の上限ちょうど。応答の `texts` は変えていない）。
+- `_handle_play`：kind `waiting`。
+- `_handle_chatter`：`LLM_OFF` なら生成しない。返した固定文を記憶。
+- `_handle_say`：記憶したひとりごとの文なら `/announce`、それ以外は `/speak`。
+
+mood.html：定数 `WAITING_TEXT` / `WAITING_HOLD_MS` と、`openMenu()` の中（待ち文を `/api/play` で鳴らして受付を待つ → `/api/mood` → 待ち文の長さまで「考え中」のまま）。
+
+## 12. こちらで行った検証
+- 原本（`talk_server_original.py` / `mood_original.html` / `announce_engine_reference.py`）は実行・importしていません（読んだだけ）。
+- パッチ：原本のコピーに `git apply --check` / `git apply` と `patch` で当て、`talk_server_patched2.py`・`mood_patched.html` とバイト一致。
+  `git apply -R` で原本に戻ることも確認。v1 適用済み（= ブランチ `reply-pool-20261211` の talk_server.py）から `-R v1` → `v2` でも一致。
+- `python3 -m py_compile talk_server_patched2.py`：OK。
+- サーバのスタブ試験（31項目すべてOK）：`post_json`（bridge）と Ollama を差し替え、実際の HTTP で叩いて確認。
+  waiting の再生内容、応答キーが変わらないこと、プールの返事・ひとりごとが `/announce`（id・cached_only=false・urgent）で、待ち文の後ろに並ぶこと、
+  LLM 経路は `/speak` で待ち文の見積もり分待つこと、`LLM_OFF=1` ではプール有無・スイッチの組み合わせに関わらず Ollama が0回、
+  `/api/prepare` が8文で待ち文を含むこと、bridge 停止時は `speak_ok=false`（応答は200のまま）、など。
+- mood.html：スクリプトを取り出して `node --check`（OK）。`openMenu()` をスタブで動かし、`/api/play`（waiting）の応答のあとに `/api/mood` が出ること、
+  待ち文が鳴ったときは約4.8秒「考え中」のまま、再生を頼めなかった・ミュートのときは待たないことを確認。
+- **未検証**：実機（Jetson・voice_bridge・Ollama）での通し動作。特に、事前合成 wav のキーが bridge のタグと一致して当たるか（10章の `hits` / `synth_count`）、
+  announce の音量、待ち文と返事の間の聞こえ方。
+
+## 13. 申し送り
+- `idle_callout`（呼びかけ18本）は wav は作ってありますが、talk_server からはまだ使っていません（v1 の README の案のとおり、使うなら小さな口を足してください）。
+- `/api/point` の文（おすすめポイント）は鳴らしていないので音声化の対象外です（画面表示のみ）。
+- 待ち文を変える場合は、`talk_server.py` の `WAITING_TEXT`・`mood.html` の `WAITING_TEXT` と `WAITING_HOLD_MS`・音声の作り直しの3か所を揃えてください。

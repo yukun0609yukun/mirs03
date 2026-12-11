@@ -251,6 +251,9 @@ async function postJson(url,payload){
 // あいさつ・おすすめ・お礼は voice_bridge に事前合成させた wav を /api/play で鳴らす (開始画面の /api/prepare で作成)。
 // 吹き出しには、いま鳴らしている文をそのまま出す (固定文はサーバが返した文、気分の返事は生成した文、生成中は考え中の文)。
 const GREETING_TEXT='こんにちは、おつかれさま',THANKS_TEXT='いいチョイスだね。ゆっくり召し上がれ';
+// 気分ボタンの待ち文 (事前合成 wav を /api/play kind=waiting で鳴らす)。WAITING_HOLD_MS はその wav の長さ (約4.8秒):
+// 待ち文が鳴っているあいだは「考え中」の表示のままにして、鳴り終わる頃に返事の吹き出し・メニュー画面に切り替える
+const WAITING_TEXT='ちょっとまってね。いまのおすすめを考えてるよ。',WAITING_HOLD_MS=4800;
 const PLAYBACK_POLL_MS=500,PLAYBACK_WAIT_MAX_MS=30000;
 let playSeq=0; // 再生の世代。止める・鳴らすたびに進め、古い待ち (あいさつ→おすすめ) や古い応答を捨てる
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -351,7 +354,9 @@ async function runChatter(gen,ctx){
 }
 let moodBusy=false;
 function setMoodButtonsDisabled(v){document.querySelectorAll('.mood-card').forEach(b=>{b.disabled=v;b.style.opacity=v?'.6':'';});}
-// 気分ボタン: いまの音を止めてから、LLM 生成のおすすめ文を取得してメニューへ (サーバが発声)。失敗時は moods の固定文を使う。
+// 気分ボタン: いまの音を止めてから、待ち文の wav を鳴らし、おすすめ文を取得してメニューへ (サーバが発声)。失敗時は moods の固定文を使う。
+// 順序: /api/play (待ち文) の受付を待ってから /api/mood を頼む。voice_bridge のアナウンスは届いた順に1本ずつ鳴るので、
+// サーバが /announce で頼む返事の wav は必ず待ち文の後ろに並び、重ならず・欠けない (LLM 生成の返事はサーバが待ち文の終わりまで待つ)。
 async function openMenu(key){
  if(moodBusy)return;
  moodBusy=true;setMoodButtonsDisabled(true);
@@ -360,7 +365,10 @@ async function openMenu(key){
  await menuReady;
  selectedMood=key;selectedMeal=null;const mood=moods[key];
  $('#robot').className='character-face robot thinking';
- $('#robotSpeech').textContent='ちょっとまってね。いまのおすすめを考えてるよ。';
+ setBubble(WAITING_TEXT);
+ const waitStart=Date.now();let waitPlaying=false;
+ try{const w=await postJson('/api/play',{kind:'waiting'});waitPlaying=w.muted!==true;}
+ catch(e){console.warn('waiting play failed',e);}
  let say=mood.say,reason=mood.reason,point='';
  if(menuDate)mood.rank=['A','B','C'];
  try{
@@ -371,6 +379,8 @@ async function openMenu(key){
   if(typeof data.reason==='string'&&data.reason)reason=data.reason;
   if(typeof data.point==='string'&&data.point)point=data.point;
  }catch(e){console.warn('mood api failed, using fallback',e);}
+ // 待ち文が鳴り終わる頃まで「考え中」のまま (返事の wav はその直後に鳴る)
+ if(waitPlaying){const rest=WAITING_HOLD_MS-(Date.now()-waitStart);if(rest>0)await sleep(rest);}
  $('#robot').className='character-face robot '+mood.expression;
  $('#robotSpeech').textContent=say;currentPoint=point;
  $('#confirmBtn').disabled=true;renderMeals();updateRecommendation(reason);showScreen('menuScreen');

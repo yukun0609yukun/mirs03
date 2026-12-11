@@ -1,0 +1,280 @@
+--- a/ipad_talk/talk_server.py
++++ b/ipad_talk/talk_server.py
+@@ -21,6 +21,9 @@
+   TALK_MENU_SOURCE_URL  本体(1台目)のメニュー・残数スナップショットの URL (例 http://198.51.100.2:8090/api/menu_snapshot)。
+                       既定は空 = 従来どおり menu.json だけを使う [2026-12-06 本体との同期で追加。docs/ipad_talk_menu_sync.md]
+   TALK_MENU_SOURCE_TTL  スナップショットを使い回す秒数 (既定 15)
++  REPLY_POOL_PATH     事前生成のセリフプール (既定: このファイルの隣の reply_pool.json)。無い・壊れているときは従来どおり生成する
++  MOOD_POOL           1=気分ボタンの返答をプールから即答 [既定]、0=従来どおり LLM で生成   [2026-12-11 テンポ改善で追加]
++  CHATTER_POOL        1=待機中のひとりごとをプールから即答 [既定]、0=従来どおり LLM で生成 [2026-12-11 テンポ改善で追加]
+ 班員の原本は third_party/team_ipad_voice_2026-11-30/ipad_talk/ にそのまま残してある。
+ 差分: 環境変数3つ (TALK_BRIDGE_URL / OLLAMA_URL / TALK_OLLAMA_MODEL) と、管理画面連携の薄い追加
+ (GET /api/info と POST /api/accept、受付が無効のときの拒否)。既定は原本と同じ動作 (受付=有効)。
+@@ -369,6 +372,129 @@
+     print(f"[{ts}] {msg}", flush=True)
+ 
+ 
++# ---- 事前生成のセリフプール (reply_pool.json) [2026-12-11 テンポ改善で追加] ----
++# 気分ボタンの返答 (/api/mood) と待機中のひとりごと (/api/chatter) を、LLM で生成せずにプールから即答する。
++# プールが無い・壊れている・該当カテゴリが空のときは、従来どおり LLM 生成 → 固定文フォールバックに進む。
++REPLY_POOL_PATH = os.environ.get("REPLY_POOL_PATH") or os.path.join(BASE_DIR, "reply_pool.json")
++
++
++def _env_flag(name, default="1"):
++    """環境変数を on/off で読む (0/false/off/no で off)。"""
++    return os.environ.get(name, default).strip().lower() not in ("0", "false", "off", "no")
++
++
++MOOD_POOL = _env_flag("MOOD_POOL")
++CHATTER_POOL = _env_flag("CHATTER_POOL")
++POOL_PLACEHOLDER_RE = re.compile(r"\{(\w*)\}")
++_pool_state = {"key": None, "data": {}}  # key はファイルの (mtime, size)。変わったら読み直す
++_pool_last = {}                          # カテゴリごとに直前に使った文 (連続使用を避ける)
++_pool_lock = threading.Lock()
++
++
++def load_reply_pool():
++    """reply_pool.json を dict で返す。mtime が変わっていれば読み直す。無い・壊れているときは {} (例外は投げない)。"""
++    try:
++        st = os.stat(REPLY_POOL_PATH)
++        key = (st.st_mtime_ns, st.st_size)
++    except OSError:
++        key = "missing"
++    with _pool_lock:
++        if _pool_state["key"] == key:
++            return _pool_state["data"]
++    data = {}
++    if key == "missing":
++        log(f"pool: {REPLY_POOL_PATH} not found; using LLM generation")
++    else:
++        try:
++            with open(REPLY_POOL_PATH, encoding="utf-8") as f:
++                raw = json.load(f)
++            if not isinstance(raw, dict):
++                raise ValueError("top level must be a JSON object")
++            data = raw
++            log(f"pool: loaded {REPLY_POOL_PATH}")
++        except (OSError, ValueError) as e:
++            log(f"pool: could not read {REPLY_POOL_PATH}: {e}; using LLM generation")
++    with _pool_lock:
++        _pool_state["key"] = key
++        _pool_state["data"] = data
++    return data
++
++
++def pool_pick(section, key, subs=None, require=()):
++    """プールの section[key] から1本選び、{name} などを置換して返す。使える文が無ければ None。
++    subs: 置換する値 ({"name": .., "value": ..})。subs に無いプレースホルダを含む文は選ばない
++          (例: meal が無いひとりごとでは {name} 入りの文を選ばない)。
++    require: 必ず含んでいなければならないプレースホルダ (声かけの {name} など)。
++    同じカテゴリで直前に使った文は、候補が2本以上あれば避ける。
++    """
++    subs = subs or {}
++    group = load_reply_pool().get(section)
++    items = group.get(key) if isinstance(group, dict) else None
++    if not isinstance(items, list):
++        return None
++    cands = []
++    for t in items:
++        if not isinstance(t, str) or not t.strip():
++            continue
++        names = set(POOL_PLACEHOLDER_RE.findall(t))
++        if names <= set(subs) and set(require) <= names:
++            cands.append(t)
++    if not cands:
++        return None
++    cat = section + "." + key
++    with _pool_lock:
++        last = _pool_last.get(cat)
++        choices = [t for t in cands if t != last] or cands
++        text = random.choice(choices)
++        _pool_last[cat] = text
++    for k, v in subs.items():
++        text = text.replace("{" + k + "}", str(v))
++    return text.strip()
++
++
++def pool_mood_reply(mood_key, name):
++    """日付なしモードの /api/mood: (声かけ, 理由) をプールから返す。声かけが無ければ None。"""
++    say = pool_pick("mood_say", mood_key, {"name": name}, require=("name",))
++    if say is None:
++        return None
++    reason = pool_pick("point", "none", {"name": name})
++    return say, reason  # reason が None なら呼び出し側で固定文にする
++
++
++def pool_day_slot(mood_key, fixed, stock):
++    """日付モードでプールを使うときのおすすめスロット。
++    シナリオ固定があればそれ。無ければ気分の既定メニューに対応するスロットを、売り切れを避けて選ぶ。"""
++    if fixed is not None:
++        return fixed
++    slot_of = {mid: s for s, mid in DEFAULT_SLOT_MEALS.items()}
++    base = slot_of[MOODS[mood_key]["meal"]]
++    return live.pick_slot(stock, base) if stock else base
++
++
++def pool_day_mood_reply(mood_key, day, slot):
++    """日付モードの /api/mood: (声かけ, おすすめポイント) をプールから返す。声かけが無ければ None。
++    ポイントはサーバで計算した強み (_menu_strength_key) のカテゴリから選び、{value} に実際の値を入れる。"""
++    name = day_meal(day, slot)["name"]
++    say = pool_pick("mood_say", mood_key, {"name": name}, require=("name",))
++    if say is None:
++        return None
++    rule = _menu_strength_key(day, slot)
++    if rule is not None:
++        point = pool_pick("point", rule[0], {"value": menu_strength(day, slot)[1], "name": name}, require=("value",))
++        if point is None:
++            point = best_point_fallback(day, slot)
++    else:
++        point = pool_pick("point", "none", {"name": name}) or POINT_FALLBACK_BALANCE
++    return say, point
++
++
++def pool_chatter_text(theme, meal=None):
++    """/api/chatter: テーマのひとりごとをプールから1本返す。無ければ None。
++    meal が無いテーマでは {name} 入りの文は選ばない。"""
++    subs = {"name": meal["name"]} if meal else {}
++    return pool_pick("chatter", theme, subs)
++
++
+ def build_prompt(user_text):
+     """ペルソナ指示と利用者の発話からプロンプトを組み立てる。
+     本体の残数が使えるとき (TALK_MENU_SOURCE_URL 設定済みで、取得できて新しい) は、いまのメニューと残数を足す。"""
+@@ -1313,21 +1439,29 @@
+         meal_id = DEFAULT_SLOT_MEALS[live.pick_slot(stock, slot_of[mood["meal"]])] if stock else mood["meal"]
+         log(f"mood: mood={key} meal={meal_id} stock={sorted(stock)}")
+ 
+-        # 生成 → 2行パース。駄目なら1回だけ生成し直し、それでも駄目なら固定文。
+-        sold = live.soldout_names(stock)
+-        parsed, llm_ms = self._generate_two_lines(
+-            build_mood_prompt(key, meal_id, stock),
+-            extra_check=(lambda p: not any(n in p[0] for n in sold)) if sold else None,
+-        )
+-        if parsed:
+-            say, reason = parsed
+-        elif meal_id != mood["meal"]:
+-            say, reason = f"{MEALS[meal_id]['name']}はいかがかしら？", "今日のおすすめよ。"
+-            log("mood: using fallback text (alternative meal)")
++        # プールが使えれば即答 (MOOD_POOL=0 またはプールが無ければ従来どおり生成)
++        pooled = pool_mood_reply(key, MEALS[meal_id]["name"]) if MOOD_POOL else None
++        if pooled:
++            say, reason = pooled
++            if reason is None:
++                reason = mood["reason"] if meal_id == mood["meal"] else "今日のおすすめよ。"
++            llm_ms = 0
+         else:
+-            say, reason = mood["say"], mood["reason"]
+-            log("mood: using fallback text")
+-        log(f"mood: say={say!r} reason={reason!r} llm_ms={llm_ms}")
++            # 生成 → 2行パース。駄目なら1回だけ生成し直し、それでも駄目なら固定文。
++            sold = live.soldout_names(stock)
++            parsed, llm_ms = self._generate_two_lines(
++                build_mood_prompt(key, meal_id, stock),
++                extra_check=(lambda p: not any(n in p[0] for n in sold)) if sold else None,
++            )
++            if parsed:
++                say, reason = parsed
++            elif meal_id != mood["meal"]:
++                say, reason = f"{MEALS[meal_id]['name']}はいかがかしら？", "今日のおすすめよ。"
++                log("mood: using fallback text (alternative meal)")
++            else:
++                say, reason = mood["say"], mood["reason"]
++                log("mood: using fallback text")
++        log(f"mood: say={say!r} reason={reason!r} llm_ms={llm_ms} pool={int(bool(pooled))}")
+ 
+         speak_ok = self._speak_ok(say, "mood")
+         res = {"ok": True, "say": say, "reason": reason, "meal": meal_id, "llm_ms": llm_ms, "speak_ok": speak_ok}
+@@ -1364,29 +1498,38 @@
+         sold = live.soldout_names(stock)
+         log(f"mood: mood={key} date={date} scenario_slot={fixed} stock={sorted(stock)}")
+ 
+-        if fixed is not None:
+-            # 声かけに対象メニューの名前が入っていない返答は使えない返答として扱う
+-            fixed_name = day_meal(day, fixed)["name"]
+-            extra_check = lambda p: fixed_name in p[0] and not any(n in p[0] for n in sold)
+-        else:
+-            # 声かけにその日のメニュー名が1つも含まれない返答は使えない返答として扱う
+-            # (出力例の固定メニュー名を写してしまうと、発声と画面のおすすめが食い違うため)
+-            # 売り切れの品の名前が入った返答も使えない (売り切れをすすめない)
+-            extra_check = lambda p: any(
+-                day_meal(day, slot)["name"] in p[0] for slot in MENU_SLOTS
+-            ) and not any(n in p[0] for n in sold)
+-        parsed, llm_ms = self._generate_two_lines(
+-            build_day_mood_prompt(key, day, fixed, stock), extra_check=extra_check,
+-        )
+-        if parsed:
+-            say, point = parsed
+-            slot = fixed if fixed is not None else detect_menu_slot(say, day)
++        # プールが使えれば即答。スロットを先に決めてから、その品の名前と強みで文を作る
++        pooled = None
++        if MOOD_POOL:
++            slot = pool_day_slot(key, fixed, stock)
++            pooled = pool_day_mood_reply(key, day, slot)
++        if pooled:
++            say, point = pooled
++            llm_ms = 0
+         else:
+-            slot = fixed if fixed is not None else live.pick_slot(stock, "A")
+-            say = DAY_MOOD_FALLBACK_SAY.format(name=day_meal(day, slot)["name"])
+-            point = best_point_fallback(day, slot)
+-            log("mood: using fallback text")
+-        log(f"mood: slot={slot} say={say!r} point={point!r} llm_ms={llm_ms}")
++            if fixed is not None:
++                # 声かけに対象メニューの名前が入っていない返答は使えない返答として扱う
++                fixed_name = day_meal(day, fixed)["name"]
++                extra_check = lambda p: fixed_name in p[0] and not any(n in p[0] for n in sold)
++            else:
++                # 声かけにその日のメニュー名が1つも含まれない返答は使えない返答として扱う
++                # (出力例の固定メニュー名を写してしまうと、発声と画面のおすすめが食い違うため)
++                # 売り切れの品の名前が入った返答も使えない (売り切れをすすめない)
++                extra_check = lambda p: any(
++                    day_meal(day, slot)["name"] in p[0] for slot in MENU_SLOTS
++                ) and not any(n in p[0] for n in sold)
++            parsed, llm_ms = self._generate_two_lines(
++                build_day_mood_prompt(key, day, fixed, stock), extra_check=extra_check,
++            )
++            if parsed:
++                say, point = parsed
++                slot = fixed if fixed is not None else detect_menu_slot(say, day)
++            else:
++                slot = fixed if fixed is not None else live.pick_slot(stock, "A")
++                say = DAY_MOOD_FALLBACK_SAY.format(name=day_meal(day, slot)["name"])
++                point = best_point_fallback(day, slot)
++                log("mood: using fallback text")
++        log(f"mood: slot={slot} say={say!r} point={point!r} llm_ms={llm_ms} pool={int(bool(pooled))}")
+ 
+         speak_ok = self._speak_ok(say, "mood")
+         # reason はページ側の互換のため、point と同じ文を入れる
+@@ -1681,20 +1824,23 @@
+                 theme = random.choice(("unsure", "taste"))
+         if theme == "taste":
+             meal = meals[random.choice(MENU_SLOTS)]
+-        text = None
++        # プールが使えれば即答 (CHATTER_POOL=0 またはプールが無ければ従来どおり生成)
++        text = pool_chatter_text(theme, meal) if CHATTER_POOL else None
++        pooled = text is not None
+         llm_ms = 0
+-        try:
+-            raw, llm_ms = ollama_generate_prompt(build_chatter_prompt(theme, meal), num_predict=CHATTER_NUM_PREDICT)
+-            text = sanitize_chatter(raw)
+-            if text is None:
+-                log(f"chatter: unusable reply: {raw!r}")
+-        except Exception as e:
+-            log(f"chatter: ollama failed: {describe_error(e)}")
++        if not pooled:
++            try:
++                raw, llm_ms = ollama_generate_prompt(build_chatter_prompt(theme, meal), num_predict=CHATTER_NUM_PREDICT)
++                text = sanitize_chatter(raw)
++                if text is None:
++                    log(f"chatter: unusable reply: {raw!r}")
++            except Exception as e:
++                log(f"chatter: ollama failed: {describe_error(e)}")
+         fallback = text is None
+         if fallback:
+             text = random.choice(CHATTER_FALLBACKS[screen])
+         log(f"chatter: screen={screen} theme={theme} slot={scenario_slot} req_slot={req.get('slot')!r} "
+-            f"text={text!r} fallback={fallback} llm_ms={llm_ms}")
++            f"text={text!r} fallback={fallback} llm_ms={llm_ms} pool={int(pooled)}")
+         self._send_json(200, {"ok": True, "text": text, "theme": theme, "fallback": fallback, "llm_ms": llm_ms})
+ 
+     def _handle_say(self):

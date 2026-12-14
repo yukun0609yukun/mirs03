@@ -1,0 +1,442 @@
+{
+ "ちょっとまってね。いまのおすすめを考えてるよ。": {
+  "file": "61189139d579d8c0e68e00c52d67c284.wav",
+  "category": "waiting",
+  "tier": 0
+ },
+ "ちょっとまってね。おすすめのメニューを考えてるよ。": {
+  "file": "55c4b9fc55dc18ad3934d423f42fd90b.wav",
+  "category": "waiting",
+  "tier": 0
+ },
+ "あら、いいわね。今日の気分にぴったりだと思うわ。": {
+  "file": "45d25634f9eb48c426c8734d0c1f0499.wav",
+  "category": "next",
+  "tier": 0
+ },
+ "こんにちは、おつかれさま": {
+  "file": "55f8de8236c3036123a15db8e71f6c53.wav",
+  "category": "fixed",
+  "tier": 1
+ },
+ "いいチョイスだね。ゆっくり召し上がれ": {
+  "file": "c210301a95dd8bec4f5a32dd54b4109c.wav",
+  "category": "fixed",
+  "tier": 1
+ },
+ "それも、おいしそうだよねぇ": {
+  "file": "1d605ffb6e2f763775080b390848c665.wav",
+  "category": "fixed",
+  "tier": 1
+ },
+ "食堂のメニューおすすめロボット、のこさへんだよ。": {
+  "file": "4461b54be9fa72563e01cda6f00062c0.wav",
+  "category": "fixed",
+  "tier": 1
+ },
+ "おばあちゃんのおすすめは焼肉定食だよ": {
+  "file": "4b6a06564645f275a403e22f0bdc6b7c.wav",
+  "category": "recommend",
+  "tier": 1
+ },
+ "おなかすいたねぇ。なに食べようかしら。": {
+  "file": "ad5cff8b540a70b2b1ea25a9f9b44a41.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "あら、おなかがぐうって鳴っちゃった。": {
+  "file": "4569209406b63a32a1598f5a0df10b99.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "このくらいの時間は、おなかがすくよねぇ。": {
+  "file": "4a0e88e2945dbbb1e0caa3d8be99f5ba.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "いいにおいがすると、おなかすいちゃうねぇ。": {
+  "file": "1d7fae7ef46649fcc02603a827b1a470.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "おなかぺこぺこだよ。みんなもそうかしら。": {
+  "file": "c2cafa3e0e71853adb5f6c65a1435a6f.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "しっかり食べると、元気が出るよねぇ。": {
+  "file": "a060ee58687660c8bf63e5cbd0d9e9c9.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "ゆっくり選んでね。あせらなくていいよ。": {
+  "file": "847abbad57635fe6a62ba9f320d6bc49.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "気分で選ぶのも、たのしいよねぇ。": {
+  "file": "42c41d443614ff6f7eead485c4a3edc6.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "どれにしようかなって考える時間も、ごちそうだよ。": {
+  "file": "7f693022c82a1b220ec1788ad08f25a9.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "のんびりでいいからね。おばあちゃん、待ってるよ。": {
+  "file": "9dc2376624d0472e73618f3e11714f85.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "今日の気分に、ぴったりのを選んでね。": {
+  "file": "c2be261f8ba07465f9a5c4768fdc9ace.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "ひと息ついて、ゆっくりどうぞ。": {
+  "file": "0c677a39758e9e9c145af0cba9fdf3b0.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "なやむねぇ。ゆっくりでいいよ。": {
+  "file": "500a50c395a855b4600492fb0386008a.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "みんなおいしそうで、こまっちゃうよねぇ。": {
+  "file": "3a4d5c94c117537cd65d76e67b9aec9c.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "どれにしようか、おばあちゃんも迷っちゃうよ。": {
+  "file": "4788f143be4a8143b1f79ec88e61d5d9.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "迷う時間も、たのしいものだよねぇ。": {
+  "file": "f18e30c1bc5f557cbc3ae2cbb8aa3969.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "うーん、どれもいいから決められないねぇ。": {
+  "file": "774f020df7f509f039ffe82354fde8da.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "気になるのを、もういっぺん見てみようか。": {
+  "file": "69154ee61f18daced0ba62b970a37b91.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "こんにちは。おなかすいてないかしら？": {
+  "file": "1199812f6dd27d398c9d2e6a4711c457.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "今日のごはん、もう決まった？": {
+  "file": "acf741e505dde7e1f0ae3501d32358cf.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "のこさへんだよ。メニュー選び、お手伝いするよ。": {
+  "file": "04962162f1e5d78aff8c938bd6519f9c.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "タブレットで、今日の気分を教えてね。": {
+  "file": "8d1f1afe0c926b5b67fff336bf45f7ca.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "ちょっと寄っていかない？おすすめを教えるよ。": {
+  "file": "58e89ffdb89eb049468c1e70478258c6.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "気分のボタンを押してくれたら、ぴったりのを選ぶよ。": {
+  "file": "8cd13d3a0e9ef696de562a35d4ca6160.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "今日もおつかれさま。ひと休みしていってね。": {
+  "file": "9993764107d4b64ba6e119bd68e9e3e8.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "あったかいごはん、食べていかない？": {
+  "file": "5e420caca31b6d2d1ec7d95b46e73fae.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "迷ったら、おばあちゃんに聞いてね。": {
+  "file": "d331afefea0e77a2c82cfababac029df.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "ちゃんと食べてる？ごはんは元気のもとだよ。": {
+  "file": "eb701ec2b0eeccd859c56995fbe6be51.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "今日のメニュー、どれもおいしそうだよ。": {
+  "file": "2f1552bb07bd14f6672c03d406b8b09d.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "いらっしゃい。ゆっくり見ていってね。": {
+  "file": "8772e52949aa8644059d843053636ca1.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "元気そうでうれしいわ。焼肉定食はいかがかしら？": {
+  "file": "ba7329af1ea4f210ec6bb2034f6922b6.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "いい顔してるねぇ。今日は焼肉定食で、しっかり食べていってね。": {
+  "file": "35ed8f6e9964a2e3a71a6a23ac36a375.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "元気な日は、焼肉定食がおすすめだよ。もりもり食べてね。": {
+  "file": "27037cd239919a49db1aa13b16868693.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "その元気、おばあちゃんまでうれしくなるわ。焼肉定食はどうかしら？": {
+  "file": "6fd046eaae37097eca5348d3748e32f0.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "しっかり食べたい日なのね。焼肉定食で、午後もがんばろうね。": {
+  "file": "1e8be5b9d1de28f0dcf3af5ace20eaf6.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "今日は調子がいいのね。焼肉定食を、おなかいっぱい食べてってね。": {
+  "file": "54ad54e8c65776b836b11ba590678dc8.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "元気がいちばんだよ。焼肉定食で、もっと元気になってね。": {
+  "file": "14bca1297ae12606af685dd878585976.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "いい食べっぷりが見られそうだねぇ。焼肉定食はいかが？": {
+  "file": "4b3cd57fab4d25f9b276077b8045b34f.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "ゆったりした気分なのね。焼肉定食を、ゆっくり味わってね。": {
+  "file": "6051181762c6552b22faf752cfd624f7.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "今日はのんびりいきましょ。焼肉定食はいかがかしら？": {
+  "file": "cef3e62dd69992cc940c86f6a108d1ac.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "あせらなくていいからね。焼肉定食を、ひとくちずつどうぞ。": {
+  "file": "6e51628b5d8baf42dab5960b2eacf1c6.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "ほっとひと息つきたい日だね。焼肉定食なんてどうかしら？": {
+  "file": "6e89a83c8b1d3f3f8d92b6e555757388.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "ゆっくり味わいたい日には、焼肉定食がおすすめだよ。": {
+  "file": "b996c5bf902a088b5bcc7004e49d25ca.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "今日はのんびり、焼肉定食をじっくり楽しんでね。": {
+  "file": "71e299baf771d40df8e717081ddf201f.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "おだやかな気分なのね。焼肉定食で、ほっこりしていってね。": {
+  "file": "0863524506c349ee050f1d890fc55136.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "よくかんで、ゆっくりね。焼肉定食はいかが？": {
+  "file": "c3d07bed3e87a516490343540d0fc3b2.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "気分を変えたい日なのね。焼肉定食はいかがかしら？": {
+  "file": "5af21394c42b1715849f882be1f0bc48.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "たまには、いつもと違うのもいいよね。焼肉定食はどうかしら？": {
+  "file": "ca101ffb0365ba4500690e1cc503391c.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "気分転換なら、焼肉定食がおすすめだよ。": {
+  "file": "df40d6be993b48d4c6aeb08e51375b00.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "新しい味に出会うと、気持ちも変わるものよ。焼肉定食はいかが？": {
+  "file": "4cc6f93a564151cad2c00ef8ad55e9c2.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "いつもと違うひと皿で、気分を変えてみましょうか。焼肉定食はどうかな？": {
+  "file": "1971d348c59deef81fef764c25ec7571.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "今日はちょっと冒険してみる？焼肉定食、おばあちゃんのおすすめだよ。": {
+  "file": "3510def523fdbb696dcc7ef9a1f6290f.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "気分を変えるなら、焼肉定食を食べてみてね。": {
+  "file": "a8cbf241bb9b4d92c1a86a0f72b1a4c3.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "いつもの味もいいけど、今日は焼肉定食なんてどうかしら？": {
+  "file": "fbe804623fd2633f5a3f142ce3035960.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "迷っちゃうわよね。焼肉定食から見てみましょうか。": {
+  "file": "089cd49c3515f52b5d540f317ad2109a.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "迷ったときは、おばあちゃんにまかせて。焼肉定食はどうかしら？": {
+  "file": "83cf05b097c25a23de7623cfd9ae8d62.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "なやむよねぇ。それなら焼肉定食はいかが？": {
+  "file": "fe4b4761ac99649e1fa2d12cc2919a00.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "ゆっくりでいいのよ。まずは焼肉定食なんてどうかしら？": {
+  "file": "403ef08de2600c9263ed47bf04179aef.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "決められない日もあるよね。焼肉定食をおすすめしておくね。": {
+  "file": "72fd6c6796abfbdfc963eeadc68513d6.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "迷ったら、焼肉定食を見てみてね。きっと気に入るよ。": {
+  "file": "63e7f7b4a32d9164137d53b307f52f6b.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "どれもおいしそうで迷うよねぇ。焼肉定食はいかがかしら？": {
+  "file": "3cffb536d387a618d1cda68959add514.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "迷ったら、おばあちゃんのいちおしの焼肉定食はどう？": {
+  "file": "0e54e0b27be6768c54e3eab3b27ba5fe.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "焼肉定食、ひとくち食べたら、ほっぺが落ちそうだねぇ。": {
+  "file": "3ca68dbe2ab7092ac3d8e4f67f498549.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "焼肉定食、いいにおいがしてきたよ。おいしそうだねぇ。": {
+  "file": "3c7d4c6e79c0cc5eefb259e815de519e.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "焼肉定食って、きっとやさしい味がするんだろうねぇ。": {
+  "file": "337a2be5d4ba30b5775d80b582e31310.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "ああ、焼肉定食が食べたくなってきちゃったよ。": {
+  "file": "9c827a727b535396871e2880de6e9bc7.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "焼肉定食、おばあちゃんも大好きなんだよねぇ。": {
+  "file": "77b5add148aa73d08932eb2a523daa6c.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "焼肉定食、見てるだけでおなかが鳴っちゃうねぇ。": {
+  "file": "69900de92c20e4d5805a91f178593069.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "なやむけど、きょうのおすすめは焼肉定食だよ。": {
+  "file": "c6105cbd6be0e98ee9b9a06444caf534.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "迷ったら、焼肉定食はどうかしら？": {
+  "file": "c7c8ea95b55744e0444ed8983fa3bbc8.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "おばあちゃんはね、きょうは焼肉定食がいいと思うのよ。": {
+  "file": "be53c06b83bb704613f214fe6a379ef0.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "焼肉定食、きょうはとくにおいしそうだよ。": {
+  "file": "678c1e421ceb511835e8d6d722bd2d6c.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "焼肉定食にしたら、きっとまんぞくするよ。": {
+  "file": "b3ce5b91a59ae612e15581e57e0bd0d4.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "ねえ、焼肉定食なんてどうかな？おすすめだよ。": {
+  "file": "26779057db4dbebba2b98b7652da2b26.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "焼肉定食、今日もおいしくできてるよ。": {
+  "file": "16e1072da80db6e9a9e57e772ad04e37.wav",
+  "category": "idle_callout",
+  "tier": 6
+ },
+ "焼肉定食、おばあちゃんのいちおしだよ。": {
+  "file": "df4aa3f4ca34879921fd7412ca4e5325.wav",
+  "category": "idle_callout",
+  "tier": 6
+ },
+ "焼肉定食はいかがかしら？": {
+  "file": "f57cc9f5093a779e1b36847081edc290.wav",
+  "category": "idle_callout",
+  "tier": 6
+ },
+ "焼肉定食、見ていくだけでもどうぞ。": {
+  "file": "1074f5edb4d94e3d09b5961a102b9156.wav",
+  "category": "idle_callout",
+  "tier": 6
+ },
+ "焼肉定食のいいにおい、してきたねぇ。": {
+  "file": "8271eec9d8f492aaa1a84af956035e71.wav",
+  "category": "idle_callout",
+  "tier": 6
+ },
+ "焼肉定食、きょうのおすすめにどうかしら。": {
+  "file": "893c5be1c5cb350033c64e87670ff457.wav",
+  "category": "idle_callout",
+  "tier": 6
+ }
+}

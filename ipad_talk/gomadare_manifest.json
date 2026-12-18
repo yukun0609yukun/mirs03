@@ -1,0 +1,442 @@
+{
+ "ちょっとまってね。いまのおすすめを考えてるよ。": {
+  "file": "4b2adb4e88795000208b5eb99647cedd.wav",
+  "category": "waiting",
+  "tier": 0
+ },
+ "ちょっとまってね。おすすめのメニューを考えてるよ。": {
+  "file": "a74f366dc2703fed0983de6a0e905877.wav",
+  "category": "waiting",
+  "tier": 0
+ },
+ "あら、いいわね。今日の気分にぴったりだと思うわ。": {
+  "file": "aad27f8f030f0a4246b3d35cb4819595.wav",
+  "category": "next",
+  "tier": 0
+ },
+ "こんにちは、おつかれさま": {
+  "file": "c30f597638582bf4666f3bcda66a68f2.wav",
+  "category": "fixed",
+  "tier": 1
+ },
+ "いいチョイスだね。ゆっくり召し上がれ": {
+  "file": "bb427969eac8a2b42dd9d9d20ae71f26.wav",
+  "category": "fixed",
+  "tier": 1
+ },
+ "それも、おいしそうだよねぇ": {
+  "file": "6cceba3fe4e67d45396cc912445c2b63.wav",
+  "category": "fixed",
+  "tier": 1
+ },
+ "食堂のメニューおすすめロボット、のこさへんだよ。": {
+  "file": "a45582d27fcd895d253eb8d06c1a1085.wav",
+  "category": "fixed",
+  "tier": 1
+ },
+ "おばあちゃんのおすすめは牛肉のゴマだれ焼き肉だよ": {
+  "file": "86fa2267e3980b9eff0570944ce00a95.wav",
+  "category": "recommend",
+  "tier": 1
+ },
+ "おなかすいたねぇ。なに食べようかしら。": {
+  "file": "ab86f4a19142d48360b2ec50b4b8c9f9.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "あら、おなかがぐうって鳴っちゃった。": {
+  "file": "04bec0f5b7ac7e01c56b58f3e907c2c4.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "このくらいの時間は、おなかがすくよねぇ。": {
+  "file": "43eabd99cc004e95e19f52be6caf6b62.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "いいにおいがすると、おなかすいちゃうねぇ。": {
+  "file": "4e540a7d70ccf64618cea1950505c50e.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "おなかぺこぺこだよ。みんなもそうかしら。": {
+  "file": "17bdc238a2ef01faf7876586aa9c0b59.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "しっかり食べると、元気が出るよねぇ。": {
+  "file": "d24d5361edc7251309819f5c8f22841c.wav",
+  "category": "chatter.hungry",
+  "tier": 1
+ },
+ "ゆっくり選んでね。あせらなくていいよ。": {
+  "file": "ee2b6a65fb03b1c1c3c9c9a8331bdb62.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "気分で選ぶのも、たのしいよねぇ。": {
+  "file": "2cd832f8c0d1a0b8347a1952d58e60e8.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "どれにしようかなって考える時間も、ごちそうだよ。": {
+  "file": "d104bf7d8cc8949fb1b4b6a041b7db0f.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "のんびりでいいからね。おばあちゃん、待ってるよ。": {
+  "file": "4b24a770d202f1055952ec26c388b641.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "今日の気分に、ぴったりのを選んでね。": {
+  "file": "3d9ae71b06df041f15aa6c8402bd1dfc.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "ひと息ついて、ゆっくりどうぞ。": {
+  "file": "0d0087933b2e6518b5c9d5741412b9ca.wav",
+  "category": "chatter.relax",
+  "tier": 1
+ },
+ "なやむねぇ。ゆっくりでいいよ。": {
+  "file": "4b529cb3e869f2eee96a57ec03f18955.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "みんなおいしそうで、こまっちゃうよねぇ。": {
+  "file": "1e44c5cd2a2046f6f24b3b774a8fbd36.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "どれにしようか、おばあちゃんも迷っちゃうよ。": {
+  "file": "afeec1d2c1ea715e3c442e94a40f0144.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "迷う時間も、たのしいものだよねぇ。": {
+  "file": "2ebcfa1acf7015ade0b9cbfc8b3486ed.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "うーん、どれもいいから決められないねぇ。": {
+  "file": "2cfa1b58d54a450e14d99d32fab8e71d.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "気になるのを、もういっぺん見てみようか。": {
+  "file": "c756803056ac1fb553ac03bed18022c7.wav",
+  "category": "chatter.unsure",
+  "tier": 1
+ },
+ "こんにちは。おなかすいてないかしら？": {
+  "file": "8750702acbe4861b14995774c7bfd573.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "今日のごはん、もう決まった？": {
+  "file": "bcaab58a60554f9f1813852a6b3405d6.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "のこさへんだよ。メニュー選び、お手伝いするよ。": {
+  "file": "4dd4798b5db1e8c725d3f92d75abffb2.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "タブレットで、今日の気分を教えてね。": {
+  "file": "8e8eb56ab48806e8ae9eb39de60cf927.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "ちょっと寄っていかない？おすすめを教えるよ。": {
+  "file": "05427cdf794c157e716ac07325ec01f4.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "気分のボタンを押してくれたら、ぴったりのを選ぶよ。": {
+  "file": "adfde167d7d0adb32155e602b1a1182a.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "今日もおつかれさま。ひと休みしていってね。": {
+  "file": "ffe3df23449a322fa3ee823ce8566b80.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "あったかいごはん、食べていかない？": {
+  "file": "61cea8ca08000ce95d9cd2791edba3b4.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "迷ったら、おばあちゃんに聞いてね。": {
+  "file": "11a371e8193f8c3600a26df61ba1bf76.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "ちゃんと食べてる？ごはんは元気のもとだよ。": {
+  "file": "5562bb4690cdfd8a58d578bf282d8686.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "今日のメニュー、どれもおいしそうだよ。": {
+  "file": "95a541df5921d7294b123b5485784c23.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "いらっしゃい。ゆっくり見ていってね。": {
+  "file": "35634adb2edef56a0ad35316e09045ff.wav",
+  "category": "idle_callout",
+  "tier": 1
+ },
+ "元気そうでうれしいわ。牛肉のゴマだれ焼き肉はいかがかしら？": {
+  "file": "9cd6bd5806bedd7ac71572c7954cc7d3.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "いい顔してるねぇ。今日は牛肉のゴマだれ焼き肉で、しっかり食べていってね。": {
+  "file": "6abda36a231fe7c88d0d9698556067ce.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "元気な日は、牛肉のゴマだれ焼き肉がおすすめだよ。もりもり食べてね。": {
+  "file": "a070ffbf08f1e4f9b958f01b94e613b3.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "その元気、おばあちゃんまでうれしくなるわ。牛肉のゴマだれ焼き肉はどうかしら？": {
+  "file": "c6cc7dfe49db912c5ef3ec1cb61346cf.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "しっかり食べたい日なのね。牛肉のゴマだれ焼き肉で、午後もがんばろうね。": {
+  "file": "a33d6740b6aa58e533d3ba710517c779.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "今日は調子がいいのね。牛肉のゴマだれ焼き肉を、おなかいっぱい食べてってね。": {
+  "file": "0d8760fd58705031b53f2d9a8d4020c6.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "元気がいちばんだよ。牛肉のゴマだれ焼き肉で、もっと元気になってね。": {
+  "file": "5fbd98292046ab55358bb33b3ae90492.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "いい食べっぷりが見られそうだねぇ。牛肉のゴマだれ焼き肉はいかが？": {
+  "file": "ed51c730a01f6ab90db01b158b0024c0.wav",
+  "category": "mood_say.happy",
+  "tier": 2
+ },
+ "ゆったりした気分なのね。牛肉のゴマだれ焼き肉を、ゆっくり味わってね。": {
+  "file": "a0193549e7c7bb7e4f5287a7901a4a55.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "今日はのんびりいきましょ。牛肉のゴマだれ焼き肉はいかがかしら？": {
+  "file": "91aebacae0cae9b7727689e1879448d0.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "あせらなくていいからね。牛肉のゴマだれ焼き肉を、ひとくちずつどうぞ。": {
+  "file": "32ae68561a03bef2c4cc45c3fb419f3c.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "ほっとひと息つきたい日だね。牛肉のゴマだれ焼き肉なんてどうかしら？": {
+  "file": "ea11637771c38cb3fdcd49e6fa39c200.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "ゆっくり味わいたい日には、牛肉のゴマだれ焼き肉がおすすめだよ。": {
+  "file": "264fa8f985708f2b49f8cb44c5419d85.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "今日はのんびり、牛肉のゴマだれ焼き肉をじっくり楽しんでね。": {
+  "file": "7a099193feccfb7cd9c4e412b0ed9a2a.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "おだやかな気分なのね。牛肉のゴマだれ焼き肉で、ほっこりしていってね。": {
+  "file": "5b0c642428c803bff32e6ebe6c187874.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "よくかんで、ゆっくりね。牛肉のゴマだれ焼き肉はいかが？": {
+  "file": "183e98282fe11c18c15f8ea3f5aee34b.wav",
+  "category": "mood_say.calm",
+  "tier": 2
+ },
+ "気分を変えたい日なのね。牛肉のゴマだれ焼き肉はいかがかしら？": {
+  "file": "e642fa28afae1ac92e614951b1d5dce1.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "たまには、いつもと違うのもいいよね。牛肉のゴマだれ焼き肉はどうかしら？": {
+  "file": "bdfa34a8bb9cc08f97730ffce6162c1f.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "気分転換なら、牛肉のゴマだれ焼き肉がおすすめだよ。": {
+  "file": "4e12d52eea12b35646112e52da728414.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "新しい味に出会うと、気持ちも変わるものよ。牛肉のゴマだれ焼き肉はいかが？": {
+  "file": "b734e4744c7ecf151d74c5c781d766a8.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "いつもと違うひと皿で、気分を変えてみましょうか。牛肉のゴマだれ焼き肉はどうかな？": {
+  "file": "520fbeae1dabe7dd0b3d0e8c92ef60d1.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "今日はちょっと冒険してみる？牛肉のゴマだれ焼き肉、おばあちゃんのおすすめだよ。": {
+  "file": "53f2230e65d1311675f1b104e7873275.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "気分を変えるなら、牛肉のゴマだれ焼き肉を食べてみてね。": {
+  "file": "f41c3372c7b32079ed185cbda75578fb.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "いつもの味もいいけど、今日は牛肉のゴマだれ焼き肉なんてどうかしら？": {
+  "file": "f85c737546e52af186c6bfc4ad57366d.wav",
+  "category": "mood_say.change",
+  "tier": 2
+ },
+ "迷っちゃうわよね。牛肉のゴマだれ焼き肉から見てみましょうか。": {
+  "file": "223549b63c9b5c9bc6da1bc11bc408af.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "迷ったときは、おばあちゃんにまかせて。牛肉のゴマだれ焼き肉はどうかしら？": {
+  "file": "bc636690ec332548fde22d160678e640.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "なやむよねぇ。それなら牛肉のゴマだれ焼き肉はいかが？": {
+  "file": "9ef6bd989222e6a212d00202a3ff1344.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "ゆっくりでいいのよ。まずは牛肉のゴマだれ焼き肉なんてどうかしら？": {
+  "file": "e89fe66993a9461dd9b8089474398060.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "決められない日もあるよね。牛肉のゴマだれ焼き肉をおすすめしておくね。": {
+  "file": "f532ef658b8c1b52142e342cfdf9483b.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "迷ったら、牛肉のゴマだれ焼き肉を見てみてね。きっと気に入るよ。": {
+  "file": "7a6004c21c780a01ed940838e4fe0d56.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "どれもおいしそうで迷うよねぇ。牛肉のゴマだれ焼き肉はいかがかしら？": {
+  "file": "f5041da604d7c57c3526f5544e3a24f8.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "迷ったら、おばあちゃんのいちおしの牛肉のゴマだれ焼き肉はどう？": {
+  "file": "b7575b28f1de5860510a375c343d488b.wav",
+  "category": "mood_say.unsure",
+  "tier": 2
+ },
+ "牛肉のゴマだれ焼き肉、ひとくち食べたら、ほっぺが落ちそうだねぇ。": {
+  "file": "885e9d7317f5d30ec68f60e0052d64bb.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "牛肉のゴマだれ焼き肉、いいにおいがしてきたよ。おいしそうだねぇ。": {
+  "file": "518abbde50167b720cd55f183dd98558.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "牛肉のゴマだれ焼き肉って、きっとやさしい味がするんだろうねぇ。": {
+  "file": "de13ec7c12211fd032eeb516a7d4d0a3.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "ああ、牛肉のゴマだれ焼き肉が食べたくなってきちゃったよ。": {
+  "file": "777861f7969dcb5746e5defdf3d583d9.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "牛肉のゴマだれ焼き肉、おばあちゃんも大好きなんだよねぇ。": {
+  "file": "8e779d77c9543ef64b377562bb4b948f.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "牛肉のゴマだれ焼き肉、見てるだけでおなかが鳴っちゃうねぇ。": {
+  "file": "6d15eb0c89bd58a1fd1ea5055cac21ad.wav",
+  "category": "chatter.taste",
+  "tier": 3
+ },
+ "なやむけど、きょうのおすすめは牛肉のゴマだれ焼き肉だよ。": {
+  "file": "309dd52d06a878c7a39a3dbacc2077e6.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "迷ったら、牛肉のゴマだれ焼き肉はどうかしら？": {
+  "file": "4743643eb4446e05ed9b23f0eba495bf.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "おばあちゃんはね、きょうは牛肉のゴマだれ焼き肉がいいと思うのよ。": {
+  "file": "67065082137d091fc5eff72ac89ada1e.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "牛肉のゴマだれ焼き肉、きょうはとくにおいしそうだよ。": {
+  "file": "cd5ec23609aa07bd48a96ab82f48f8f9.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "牛肉のゴマだれ焼き肉にしたら、きっとまんぞくするよ。": {
+  "file": "9e7934223a67d8dc47dba06cf5bb3c56.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "ねえ、牛肉のゴマだれ焼き肉なんてどうかな？おすすめだよ。": {
+  "file": "4ada10c9656144e43a8096e969ffcf22.wav",
+  "category": "chatter.steer",
+  "tier": 3
+ },
+ "牛肉のゴマだれ焼き肉、今日もおいしくできてるよ。": {
+  "file": "3890c2e947abbc51147ba5639941d4f1.wav",
+  "category": "idle_callout",
+  "tier": 6
+ },
+ "牛肉のゴマだれ焼き肉、おばあちゃんのいちおしだよ。": {
+  "file": "d5555601a193e36b358d4c53d7f4a35a.wav",
+  "category": "idle_callout",
+  "tier": 6
+ },
+ "牛肉のゴマだれ焼き肉はいかがかしら？": {
+  "file": "91642f3a3d2d1d5a30ef0925d8dd1d47.wav",
+  "category": "idle_callout",
+  "tier": 6
+ },
+ "牛肉のゴマだれ焼き肉、見ていくだけでもどうぞ。": {
+  "file": "f8303c3b670babd31d7365e84c330d89.wav",
+  "category": "idle_callout",
+  "tier": 6
+ },
+ "牛肉のゴマだれ焼き肉のいいにおい、してきたねぇ。": {
+  "file": "e3fbfacadeccb0331ce8fec8d89067b3.wav",
+  "category": "idle_callout",
+  "tier": 6
+ },
+ "牛肉のゴマだれ焼き肉、きょうのおすすめにどうかしら。": {
+  "file": "c1d3fcd3fc302954393e7dc057f8bcda.wav",
+  "category": "idle_callout",
+  "tier": 6
+ }
+}

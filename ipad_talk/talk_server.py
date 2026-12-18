@@ -394,10 +394,15 @@ def _env_flag(name, default="1"):
     return os.environ.get(name, default).strip().lower() not in ("0", "false", "off", "no")
 
 
-MOOD_POOL = _env_flag("MOOD_POOL")
-CHATTER_POOL = _env_flag("CHATTER_POOL")
+# 動作モード [2026-12-18 wav専用版で追加]: NOKOSAHEN_MODE=wav (既定) は事前生成wav+プール文だけで動き、
+# Ollama を一切呼ばない (/api/talk・/api/point 含む)。=llm で従来のAI生成版に戻る。
+# 個別スイッチ MOOD_POOL / CHATTER_POOL / LLM_OFF は llm モードでのみ効く (wav モードでは強制上書き)。
+NOKOSAHEN_MODE = os.environ.get("NOKOSAHEN_MODE", "wav").strip().lower()
+WAV_ONLY = NOKOSAHEN_MODE != "llm"
+MOOD_POOL = True if WAV_ONLY else _env_flag("MOOD_POOL")
+CHATTER_POOL = True if WAV_ONLY else _env_flag("CHATTER_POOL")
 # 1 のとき /api/mood・/api/chatter は Ollama を一切呼ばない (プールが使えなければ固定文) [2026-12-11 全音声化で追加]
-LLM_OFF = _env_flag("LLM_OFF", "0")
+LLM_OFF = True if WAV_ONLY else _env_flag("LLM_OFF", "0")
 POOL_PLACEHOLDER_RE = re.compile(r"\{(\w*)\}")
 _pool_state = {"key": None, "data": {}}  # key はファイルの (mtime, size)。変わったら読み直す
 _pool_last = {}                          # カテゴリごとに直前に使った文 (連続使用を避ける)
@@ -876,6 +881,8 @@ def generate_point(day, slot):
     """対象スロットのおすすめポイント1文を生成する。(文, 所要ミリ秒) を返す。
     空・プレースホルダ入り・日本語でないなら1回だけ生成し直し、それでも駄目なら best_point_fallback。
     """
+    if WAV_ONLY:
+        return best_point_fallback(day, slot), 0
     prompt = build_point_prompt(day, slot)
     llm_ms = 0
     for attempt in range(2):
@@ -1426,6 +1433,16 @@ class TalkHandler(BaseHTTPRequestHandler):
         greeting = True if greeting is None else bool(greeting)
 
         log(f"talk: user={text!r} greeting={greeting}")
+        if WAV_ONLY:
+            # wav専用版では自由会話のAI生成をしない。固定のフォールバック文だけ鳴らす。
+            try:
+                bridge_speak(FALLBACK_REPLY)
+            except Exception as e:
+                log(f"reply speak failed: {describe_error(e)}")
+                self._send_json(502, {"ok": False, "error": f"voice_bridge: {describe_error(e)}"})
+                return
+            self._send_json(200, {"ok": True, "reply": FALLBACK_REPLY, "llm_ms": 0})
+            return
 
         # 1. 時間稼ぎの固定文発声 (失敗しても続行)
         if greeting:

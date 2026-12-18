@@ -366,9 +366,7 @@ async function openMenu(key){
  selectedMood=key;selectedMeal=null;const mood=moods[key];
  $('#robot').className='character-face robot thinking';
  setBubble(WAITING_TEXT);
- const waitStart=Date.now();let waitPlaying=false;
- try{const w=await postJson('/api/play',{kind:'waiting'});waitPlaying=w.muted!==true;}
- catch(e){console.warn('waiting play failed',e);}
+ // wav専用版 [2026-12-18]: 返事はプールから即答なので待ち文は鳴らさない (4.8秒の待ちを無くす)
  let say=mood.say,reason=mood.reason,point='';
  if(menuDate)mood.rank=['A','B','C'];
  try{
@@ -379,8 +377,6 @@ async function openMenu(key){
   if(typeof data.reason==='string'&&data.reason)reason=data.reason;
   if(typeof data.point==='string'&&data.point)point=data.point;
  }catch(e){console.warn('mood api failed, using fallback',e);}
- // 待ち文が鳴り終わる頃まで「考え中」のまま (返事の wav はその直後に鳴る)
- if(waitPlaying){const rest=WAITING_HOLD_MS-(Date.now()-waitStart);if(rest>0)await sleep(rest);}
  $('#robot').className='character-face robot '+mood.expression;
  $('#robotSpeech').textContent=say;currentPoint=point;
  $('#confirmBtn').disabled=true;renderMeals();updateRecommendation(reason);showScreen('menuScreen');
